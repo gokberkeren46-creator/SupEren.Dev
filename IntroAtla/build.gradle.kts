@@ -1,4 +1,4 @@
-version = 3
+version = 4
 
 cloudstream {
     description = "IntroAtla - Dizi ve animelerde IntroDB/AniSkip API verisi varsa introyu otomatik atlar (yedek buton kapalı, API yoksa gizli). Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
@@ -7,7 +7,7 @@ cloudstream {
     tvTypes = listOf("All")
     requiresResources = false
     language = "tr"
-    iconUrl = "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon.png"
+    iconUrl = "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_introatla.png"
 }
 
 dependencies {

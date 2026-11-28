@@ -34,24 +34,29 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
 import com.lagradost.cloudstream3.ui.player.AbstractPlayerFragment
+import com.lagradost.cloudstream3.ui.quicksearch.QuickSearchFragment
 import com.lagradost.cloudstream3.ui.settings.Globals
+import com.lagradost.cloudstream3.utils.DataStore
 import java.lang.ref.WeakReference
 import java.util.Collections
+import java.util.Locale
 import java.util.WeakHashMap
 
 /**
- * SupEren v2.0 (v3) layout & accent hook:
- *  - Tablet / Phone: Always-visible Floating Bottom Dock on non-fullscreen screens (live fragment scan, never stuck hidden).
- *  - Android TV: Full-screen edge-to-edge (zeros nav_host_fragment 72dp start margin so no black strip),
- *    auto-hidden while browsing posters, pops up smoothly via remote:
- *      1) Left (◀) at leftmost item,
- *      2) Down (▼) at bottommost row,
- *      3) Back on the 5 root tabs (2nd Back triggers normal CloudStream exit/back).
+ * SupEren v2.0 (v7) layout, smart actions & accent hook:
+ *  - Tablet / Phone: Always-visible Floating Bottom Dock on non-fullscreen screens.
+ *  - Android TV: Full-screen edge-to-edge, auto-hidden while browsing posters, summoned via Left at edge or Back on root tabs.
+ *  - v7 Smart Dock Actions:
+ *      1) Moves Home Source Picker (`Kaynak`) right into the bottom dock and hides the floating `home_api_fab`.
+ *      2) Makes Search tab open fast single-provider `QuickSearch` for the active Home source on tap,
+ *         while Long-Press opens Global Search across all providers.
+ *      3) Integrates both `Ne İzlesem` (`superen.dock.center_action`) and `İzleme Günlüğü` (`superen.dock.watchlog_action`).
  */
 class FloatingDockHook(private val prefs: TemaPrefs) {
 
@@ -72,7 +77,9 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
 
     private var navItems: List<DockItem> = emptyList()
     private val tabViews = mutableMapOf<Int, TabViewHolder>()
-    private var builtScaleKey: String = ""
+    private var builtSignature: String = ""
+    private var searchNavItemId: Int = -1
+    private var homeNavItemId: Int = -1
 
     @Volatile
     private var unloaded: Boolean = false
@@ -139,6 +146,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
         registeredApp = null
         mainHandler.post {
+            currentActivity()?.let { restoreHomeSourceFab(it) }
             for (act in registeredActivities.toList()) {
                 try { act.supportFragmentManager.unregisterFragmentLifecycleCallbacks(fragmentCallbacks) } catch (_: Throwable) {}
                 unwrapWindowCallback(act)
@@ -167,17 +175,18 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
     fun refreshTheme() {
         mainHandler.post {
             if (unloaded) return@post
+            System.getProperties()[PROP_DOCK_ACTIVE] = prefs.enabled
             val act = currentActivity()
             if (!prefs.enabled) {
                 tvDockVisible = false
+                if (act != null) restoreHomeSourceFab(act)
                 restoreNativeNav()
                 dockOverlay?.visibility = View.GONE
                 return@post
             }
             if (act != null) {
-                if (dockOverlay != null && builtScaleKey != prefs.scaleKey) {
-                    detachDock()
-                }
+                if (!prefs.dockSmartActions) restoreHomeSourceFab(act)
+                detachDock()
                 ensureAttached(act)
             }
             applyAccentAndStyle()
@@ -248,23 +257,41 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
 
         val sourceNav = rail ?: bottom ?: return
-        val extracted = extractMenuItems(sourceNav).toMutableList()
-        if (extracted.isEmpty()) return
+        val rawItems = extractMenuItems(sourceNav, activity)
+        if (rawItems.isEmpty()) return
 
-        // Insert optional center plugin action (e.g. Ne İzlesem dice button) right in the middle!
-        val centerAction = readCenterAction()
+        homeNavItemId = rawItems.first().id
+        searchNavItemId = rawItems.firstOrNull { it.isSearch }?.id ?: -1
+
+        val extracted = rawItems.toMutableList()
+
+        // 1) Optional Smart Source Picker item right after Home tab!
+        if (prefs.dockSmartActions) {
+            val insertIdx = 1.coerceAtMost(extracted.size)
+            extracted.add(insertIdx, DockItem(SOURCE_PICKER_ID, "Kaynak", makeGlobeSourceDrawable()))
+        }
+
+        // 2) Optional Center plugin action (e.g. Ne İzlesem dice button)
+        val centerAction = readBridgeAction(PROP_CENTER_ACTION, "Ne İzlesem")
         if (centerAction != null) {
             val mid = extracted.size / 2
             extracted.add(mid, DockItem(CENTER_ACTION_ID, centerAction.first, makeDiceDrawable()))
         }
 
+        // 3) Optional WatchLog plugin action (İzleme Günlüğü) right before Settings!
+        val watchLogAction = readBridgeAction(PROP_WATCHLOG_ACTION, "Günlük")
+        if (watchLogAction != null) {
+            val idx = (extracted.size - 1).coerceAtLeast(0)
+            extracted.add(idx, DockItem(WATCHLOG_ACTION_ID, watchLogAction.first, makeWatchLogDrawable()))
+        }
+
+        val sig = "${prefs.scaleKey}|smart=${prefs.dockSmartActions}|ids=${extracted.joinToString(",") { it.id.toString() }}"
         val existingOverlay = dockOverlay
         if (dockHost === content &&
             existingOverlay != null &&
             existingOverlay.isAttachedToWindow &&
             existingOverlay.parent === content &&
-            navItems.size == extracted.size &&
-            builtScaleKey == prefs.scaleKey
+            builtSignature == sig
         ) {
             applyAccentAndStyle()
             enforceState()
@@ -272,7 +299,8 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
 
         navItems = extracted
-        selectedItemId = readSelectedItemId(sourceNav) ?: extracted.first().id
+        builtSignature = sig
+        selectedItemId = readSelectedItemId(sourceNav) ?: homeNavItemId
         if (focusedDockItemId == -1) focusedDockItemId = selectedItemId
         buildDock(content)
         applyAccentAndStyle()
@@ -280,17 +308,19 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
     }
 
     private fun buildDock(container: ViewGroup) {
+        val savedSig = builtSignature
         detachDock()
+        builtSignature = savedSig
+
         val ctx = container.context
         val d = ctx.resources.displayMetrics.density
         val scale = prefs.currentScale().factor
-        builtScaleKey = prefs.scaleKey
         fun sdp(v: Float): Int = (v * d * scale).toInt()
         fun dp(v: Float): Int = (v * d).toInt()
 
         val overlay = FrameLayout(ctx).apply {
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             elevation = dp(120f).toFloat()
@@ -303,7 +333,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         val pill = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(sdp(10f), sdp(7f), sdp(10f), sdp(7f))
+            setPadding(sdp(9f), sdp(7f), sdp(9f), sdp(7f))
             elevation = dp(24f).toFloat()
             translationZ = dp(24f).toFloat()
         }
@@ -313,17 +343,17 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
             val tab = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                tag = "tv_no_focus_tag" // Hides CloudStream TV square focus_outline on rounded pill
+                tag = "tv_no_focus_tag"
                 isClickable = true
                 isFocusable = true
                 isFocusableInTouchMode = false
-                setPadding(sdp(13f), sdp(9f), sdp(13f), sdp(9f))
+                setPadding(sdp(11f), sdp(9f), sdp(11f), sdp(9f))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginStart = sdp(3f)
-                    marginEnd = sdp(3f)
+                    marginStart = sdp(2.5f)
+                    marginEnd = sdp(2.5f)
                 }
                 setOnFocusChangeListener { _, hasFocus ->
                     if (hasFocus) {
@@ -339,37 +369,46 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                         }
                     }
                 }
+                setOnClickListener {
+                    if (isTvMode(ctx)) {
+                        focusedDockItemId = item.id
+                        activateFocusedDockTab(longPressed = false)
+                    } else {
+                        handleDockItemClick(item.id, longPressed = false)
+                    }
+                }
+                setOnLongClickListener {
+                    if (item.id == searchNavItemId && prefs.dockSmartActions) {
+                        if (isTvMode(ctx)) {
+                            focusedDockItemId = item.id
+                            activateFocusedDockTab(longPressed = true)
+                        } else {
+                            handleDockItemClick(item.id, longPressed = true)
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
 
-            val iconPx = sdp(20f)
             val iconView = ImageView(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(iconPx, iconPx)
+                val iconCopy = item.icon?.constantState?.newDrawable()?.mutate() ?: item.icon?.mutate()
+                setImageDrawable(iconCopy)
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                if (item.icon != null) {
-                    setImageDrawable(item.icon.constantState?.newDrawable()?.mutate() ?: item.icon)
-                }
+                layoutParams = LinearLayout.LayoutParams(sdp(21f), sdp(21f))
             }
 
             val titleView = TextView(ctx).apply {
                 text = item.title
-                textSize = 11.5f * scale
+                textSize = 12f * scale
                 setTypeface(typeface, Typeface.BOLD)
-                setSingleLine(true)
-                setPadding(sdp(6f), 0, 0, 0)
+                maxLines = 1
+                setPadding(sdp(7f), 0, sdp(2f), 0)
             }
 
             tab.addView(iconView)
             tab.addView(titleView)
-
-            tab.setOnClickListener {
-                if (isTvMode(ctx)) {
-                    focusedDockItemId = item.id
-                    activateFocusedDockTab()
-                } else {
-                    selectTab(item.id)
-                }
-            }
-
             pill.addView(tab)
             tabViews[item.id] = TabViewHolder(tab, iconView, titleView)
         }
@@ -396,11 +435,34 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         dockPill = pill
     }
 
-    private fun selectTab(itemId: Int) {
-        if (itemId == CENTER_ACTION_ID) {
-            readCenterAction()?.second?.run()
-            return
+    private fun handleDockItemClick(itemId: Int, longPressed: Boolean) {
+        when (itemId) {
+            CENTER_ACTION_ID -> {
+                readBridgeAction(PROP_CENTER_ACTION, "Ne İzlesem")?.second?.run()
+                return
+            }
+            WATCHLOG_ACTION_ID -> {
+                readBridgeAction(PROP_WATCHLOG_ACTION, "Günlük")?.second?.run()
+                return
+            }
+            SOURCE_PICKER_ID -> {
+                triggerSourcePicker()
+                return
+            }
+            searchNavItemId -> {
+                if (prefs.dockSmartActions && !longPressed) {
+                    if (openSingleProviderQuickSearch()) return
+                } else if (prefs.dockSmartActions && longPressed) {
+                    currentActivity()?.let {
+                        Toast.makeText(it, "🌐 Tüm Eklentilerde Genel Arama", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
         }
+        switchNativeTab(itemId)
+    }
+
+    private fun switchNativeTab(itemId: Int) {
         selectedItemId = itemId
         focusedDockItemId = itemId
         applyAccentAndStyle()
@@ -415,6 +477,141 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
             setter.invoke(targetNav, itemId)
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to switch tab $itemId", t)
+        }
+    }
+
+    private fun triggerSourcePicker() {
+        val act = currentActivity() ?: return
+        val homeFrag = findVisibleOrAddedHomeFragment(act.supportFragmentManager)
+        if (homeFrag != null && homeFrag.isVisible) {
+            invokeHomeSourceDialog(homeFrag)
+        } else {
+            if (homeNavItemId != -1) {
+                switchNativeTab(homeNavItemId)
+            }
+            mainHandler.postDelayed({
+                val hf = currentActivity()?.let { findVisibleOrAddedHomeFragment(it.supportFragmentManager) }
+                if (hf != null) invokeHomeSourceDialog(hf)
+            }, 240L)
+        }
+    }
+
+    private fun invokeHomeSourceDialog(homeFragment: Fragment) {
+        try {
+            val root = homeFragment.view
+            val ctx = homeFragment.context ?: return
+            val pkg = ctx.packageName
+            val fabId = ctx.resources.getIdentifier("home_api_fab", "id", pkg)
+            val changeBtnId = ctx.resources.getIdentifier("home_change_api", "id", pkg)
+            val fab = if (fabId != 0 && root != null) root.findViewById<View>(fabId) else null
+            val changeBtn = if (changeBtnId != 0 && root != null) root.findViewById<View>(changeBtnId) else null
+
+            // Prefer invoking HomeFragment.apiChangeClickListener directly (works even when FAB is hidden!)
+            val field = homeFragment.javaClass.declaredFields.firstOrNull { it.name == "apiChangeClickListener" }
+            if (field != null) {
+                field.isAccessible = true
+                val listener = field.get(homeFragment) as? View.OnClickListener
+                if (listener != null) {
+                    listener.onClick(fab ?: changeBtn ?: root)
+                    return
+                }
+            }
+            when {
+                fab != null && fab.performClick() -> return
+                changeBtn != null && changeBtn.performClick() -> return
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to invoke source picker", t)
+        }
+    }
+
+    private fun openSingleProviderQuickSearch(): Boolean {
+        val act = currentActivity() ?: return false
+        val apiName = readActiveHomeApiName(act)?.takeIf { it.isNotBlank() && it != "none" && it != "random" }
+            ?: return false
+        return try {
+            QuickSearchFragment.pushSearch(act, "", arrayOf(apiName))
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "QuickSearch failed, falling back to global search", t)
+            false
+        }
+    }
+
+    private fun readActiveHomeApiName(activity: FragmentActivity): String? {
+        val homeFrag = findVisibleOrAddedHomeFragment(activity.supportFragmentManager)
+        if (homeFrag != null) {
+            try {
+                val f = homeFrag.javaClass.declaredFields.firstOrNull { it.name == "currentApiName" }
+                if (f != null) {
+                    f.isAccessible = true
+                    val v = f.get(homeFrag) as? String
+                    if (!v.isNullOrBlank()) return v
+                }
+            } catch (_: Throwable) {}
+        }
+        // Fallback to DataStore key used by CloudStream's HomeViewModel
+        return try {
+            val sp = with(DataStore) { activity.getSharedPrefs() }
+            sp.all.entries.firstOrNull { it.key.endsWith("home_api_used") && it.value is String }
+                ?.value as? String
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun findVisibleOrAddedHomeFragment(fm: FragmentManager): Fragment? {
+        val list = try { fm.fragments } catch (_: Throwable) { return null }
+        for (f in list) {
+            if (f == null || !f.isAdded) continue
+            if (f.javaClass.simpleName == "HomeFragment") return f
+            val childFm = try { f.childFragmentManager } catch (_: Throwable) { null }
+            if (childFm != null) {
+                val nested = findVisibleOrAddedHomeFragment(childFm)
+                if (nested != null) return nested
+            }
+        }
+        return null
+    }
+
+    private fun hideHomeSourceFabIfNeeded(activity: FragmentActivity) {
+        val homeFrag = findVisibleOrAddedHomeFragment(activity.supportFragmentManager) ?: return
+        val root = homeFrag.view ?: return
+        val ctx = root.context
+        val pkg = ctx.packageName
+        val shouldHide = prefs.enabled && prefs.dockSmartActions
+
+        for (entry in listOf("home_api_fab", "home_change_api")) {
+            val id = ctx.resources.getIdentifier(entry, "id", pkg)
+            if (id != 0) {
+                val v = root.findViewById<View>(id) ?: continue
+                if (shouldHide) {
+                    if (v.visibility == View.VISIBLE) {
+                        v.tag = HIDDEN_BY_SUPEREN_TAG
+                        v.visibility = View.GONE
+                    }
+                } else if (v.tag == HIDDEN_BY_SUPEREN_TAG) {
+                    v.tag = null
+                    v.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun restoreHomeSourceFab(activity: FragmentActivity) {
+        val homeFrag = findVisibleOrAddedHomeFragment(activity.supportFragmentManager) ?: return
+        val root = homeFrag.view ?: return
+        val ctx = root.context
+        val pkg = ctx.packageName
+        for (entry in listOf("home_api_fab", "home_change_api")) {
+            val id = ctx.resources.getIdentifier(entry, "id", pkg)
+            if (id != 0) {
+                val v = root.findViewById<View>(id) ?: continue
+                if (v.tag == HIDDEN_BY_SUPEREN_TAG) {
+                    v.tag = null
+                    v.visibility = View.VISIBLE
+                }
+            }
         }
     }
 
@@ -474,17 +671,23 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         tabViews[nextId]?.container?.requestFocus()
     }
 
-    private fun activateFocusedDockTab() {
+    private fun activateFocusedDockTab(longPressed: Boolean) {
         val targetId = focusedDockItemId.takeIf { tabViews.containsKey(it) } ?: selectedItemId
-        if (targetId == CENTER_ACTION_ID) {
+        if (targetId == CENTER_ACTION_ID || targetId == WATCHLOG_ACTION_ID || targetId == SOURCE_PICKER_ID) {
             closeTvDock(restoreFocus = false)
-            readCenterAction()?.second?.run()
+            handleDockItemClick(targetId, longPressed = false)
             return
+        }
+        if (targetId == searchNavItemId && prefs.dockSmartActions && !longPressed) {
+            closeTvDock(restoreFocus = false)
+            if (openSingleProviderQuickSearch()) return
         }
         val sameTab = (targetId == selectedItemId)
         if (!sameTab) {
             lastContentFocusRef = null
-            selectTab(targetId)
+            handleDockItemClick(targetId, longPressed = longPressed)
+        } else if (longPressed && targetId == searchNavItemId) {
+            handleDockItemClick(targetId, longPressed = true)
         }
         closeTvDock(restoreFocus = sameTab)
         if (!sameTab) {
@@ -529,7 +732,8 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
 
         tabViews.forEach { (id, holder) ->
-            val isSelected = (id == selectedItemId)
+            val isActionItem = (id == CENTER_ACTION_ID || id == WATCHLOG_ACTION_ID || id == SOURCE_PICKER_ID)
+            val isSelected = !isActionItem && (id == selectedItemId)
             val isTvFocused = tv && tvDockVisible && (id == focusedDockItemId)
 
             val normalBg = GradientDrawable().apply {
@@ -556,7 +760,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 addState(intArrayOf(), normalBg)
             }
 
-            val showTitle = if (tv && tvDockVisible) (isTvFocused || isSelected) else isSelected
+            val showTitle = if (tv && tvDockVisible) (isTvFocused || isSelected) else (isSelected || id == SOURCE_PICKER_ID)
             val fgColor = if (isSelected || isTvFocused) Color.WHITE else 0xFFD0D9EC.toInt()
             holder.icon.setColorFilter(fgColor, PorterDuff.Mode.SRC_IN)
             holder.title.setTextColor(fgColor)
@@ -586,6 +790,8 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         if (overlay == null || !overlay.isAttachedToWindow || overlay.parent !== content || dockHost !== content) {
             ensureAttached(act)
         }
+
+        hideHomeSourceFabIfNeeded(act)
 
         val fullscreen = isFullscreenActive(act)
         val rail = navRailRef?.get()
@@ -629,10 +835,6 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
     }
 
-    /**
-     * Stateless live scan of currently visible fragments so the dock can NEVER get stuck hidden
-     * on Tablet or TV after closing dialogs, trailers, or sub-screens.
-     */
     private fun isFullscreenActive(activity: FragmentActivity): Boolean {
         return hasVisibleFullscreenFragment(activity.supportFragmentManager)
     }
@@ -648,6 +850,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 if (f is AbstractPlayerFragment<*> ||
                     simple.startsWith("ResultFragment") ||
                     simple.startsWith("ResultTrailer") ||
+                    simple == "QuickSearchFragment" ||
                     simple == "WebviewFragment" ||
                     simple.startsWith("SetupFragment") ||
                     simple == "EasterEggMonkeFragment"
@@ -663,11 +866,6 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         return false
     }
 
-    /**
-     * Returns true ONLY when one of the 5 root tabs is currently displayed and NO sub-screen
-     * (like Extensions, Plugins, SettingsPlayer, DownloadChild) is visible on top,
-     * so pressing Back on sub-pages always navigates up normally.
-     */
     private fun isRootTabActive(activity: FragmentActivity): Boolean {
         val visibleNames = ArrayList<String>()
         collectVisibleFragmentNames(activity.supportFragmentManager, visibleNames)
@@ -684,7 +882,6 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
             if (isRoot) {
                 hasRoot = true
             } else {
-                // Any non-root sub-page visible on screen -> let Back navigate up!
                 return false
             }
         }
@@ -738,7 +935,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         dockHost = null
         dockPill = null
         tabViews.clear()
-        builtScaleKey = ""
+        builtSignature = ""
         tvDockVisible = false
     }
 
@@ -769,6 +966,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
     ) : Window.Callback by base {
 
         private var consumedKeyUpCode: Int = -1
+        private var okTriggeredLongPress: Boolean = false
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             if (unloaded || !prefs.enabled || !isTvMode(activity)) {
@@ -789,7 +987,6 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
             val keyCode = event.keyCode
             val action = event.action
 
-            // Consume matching ACTION_UP for keys we handled on ACTION_DOWN
             if (action == KeyEvent.ACTION_UP && keyCode == consumedKeyUpCode) {
                 consumedKeyUpCode = -1
                 return true
@@ -819,16 +1016,23 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                        if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                            consumedKeyUpCode = keyCode
-                            activateFocusedDockTab()
+                        if (action == KeyEvent.ACTION_DOWN) {
+                            if (event.repeatCount == 0) {
+                                okTriggeredLongPress = false
+                            } else if (event.repeatCount >= 1 && !okTriggeredLongPress && focusedDockItemId == searchNavItemId && prefs.dockSmartActions) {
+                                okTriggeredLongPress = true
+                                activateFocusedDockTab(longPressed = true)
+                            }
+                        } else if (action == KeyEvent.ACTION_UP) {
+                            if (!okTriggeredLongPress) {
+                                activateFocusedDockTab(longPressed = false)
+                            }
+                            okTriggeredLongPress = false
                         }
                         return true
                     }
                     KeyEvent.KEYCODE_BACK,
                     KeyEvent.KEYCODE_ESCAPE -> {
-                        // 2nd Back while dock is open: let CloudStream run its native Back/Exit dialog,
-                        // keeping dock focus during dispatch so HomeFragment triggers exit confirmation cleanly!
                         val res = base.dispatchKeyEvent(event)
                         if (action == KeyEvent.ACTION_UP) {
                             mainHandler.post { closeTvDock(restoreFocus = false) }
@@ -839,10 +1043,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 return base.dispatchKeyEvent(event)
             }
 
-            // 2. DOCK IS HIDDEN ON TV — NEVER hijack DPAD_DOWN / DPAD_UP / DPAD_RIGHT!
-            //    Only summon on:
-            //      a) Back on the 5 root tabs (1st Back = dock, 2nd Back = normal exit/back)
-            //      b) Left (◀) ONLY AFTER base.dispatchKeyEvent returns false AND focused.focusSearch(FOCUS_LEFT) finds nothing!
+            // 2. DOCK IS HIDDEN ON TV
             if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val focused = activity.currentFocus
                 val host = navHostRef?.get() as? ViewGroup
@@ -868,12 +1069,10 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                             openTvDock(null)
                             return true
                         }
-                        // Give ComposeView / RecyclerView / Fragment FIRST chance to move focus or scroll left!
                         val handledByApp = base.dispatchKeyEvent(event)
                         if (handledByApp || activity.currentFocus !== focused) {
                             return handledByApp
                         }
-                        // App/Compose did NOT consume Left. Check if ViewRootImpl would find a valid left focus inside host:
                         if (host != null && isDescendantOf(focused, host)) {
                             val nextLeft = try {
                                 focused.focusSearch(View.FOCUS_LEFT)
@@ -899,7 +1098,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
     }
 
-    private fun extractMenuItems(navView: View): List<DockItem> {
+    private fun extractMenuItems(navView: View, context: Context): List<DockItem> {
         return try {
             val getMenu = navView.javaClass.getMethod("getMenu")
             val menu = getMenu.invoke(navView) as? Menu ?: return emptyList()
@@ -907,7 +1106,13 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
             for (i in 0 until menu.size()) {
                 val mi = menu.getItem(i)
                 if (mi.isVisible) {
-                    list.add(DockItem(mi.itemId, mi.title?.toString().orEmpty(), mi.icon))
+                    val titleStr = mi.title?.toString().orEmpty()
+                    val entryName = try {
+                        context.resources.getResourceEntryName(mi.itemId).lowercase(Locale.ROOT)
+                    } catch (_: Throwable) { "" }
+                    val isSearch = entryName.contains("search") ||
+                        titleStr.lowercase(Locale.ROOT).let { it.contains("ara") || it.contains("search") }
+                    list.add(DockItem(mi.itemId, titleStr, mi.icon, isSearch))
                 }
             }
             list
@@ -979,14 +1184,73 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
     }
 
-    private data class DockItem(val id: Int, val title: String, val icon: Drawable?)
+    private data class DockItem(val id: Int, val title: String, val icon: Drawable?, val isSearch: Boolean = false)
     private data class TabViewHolder(val container: LinearLayout, val icon: ImageView, val title: TextView)
 
-    private fun readCenterAction(): Pair<String, Runnable>? {
-        val raw = System.getProperties()[PROP_CENTER_ACTION] as? Map<*, *> ?: return null
-        val title = (raw["title"] as? String)?.takeIf { it.isNotBlank() } ?: "Ne İzlesem"
+    private fun readBridgeAction(propKey: String, defaultTitle: String): Pair<String, Runnable>? {
+        val raw = System.getProperties()[propKey] as? Map<*, *> ?: return null
+        val title = (raw["title"] as? String)?.takeIf { it.isNotBlank() } ?: defaultTitle
         val action = raw["action"] as? Runnable ?: return null
         return title to action
+    }
+
+    private fun makeGlobeSourceDrawable(): Drawable {
+        return object : Drawable() {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = Color.WHITE
+            }
+
+            override fun draw(canvas: Canvas) {
+                val b = bounds
+                val w = b.width().toFloat()
+                val cx = b.exactCenterX()
+                val cy = b.exactCenterY()
+                val r = w * 0.38f
+                paint.strokeWidth = (w * 0.095f).coerceAtLeast(2f)
+                canvas.drawCircle(cx, cy, r, paint)
+                canvas.drawOval(RectF(cx - r * 0.52f, cy - r, cx + r * 0.52f, cy + r), paint)
+                canvas.drawLine(cx - r, cy, cx + r, cy, paint)
+            }
+
+            override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+            override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        }
+    }
+
+    private fun makeWatchLogDrawable(): Drawable {
+        return object : Drawable() {
+            private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = Color.WHITE
+            }
+
+            override fun draw(canvas: Canvas) {
+                val b = bounds
+                val w = b.width().toFloat()
+                val h = b.height().toFloat()
+                val barW = w * 0.18f
+                val gap = w * 0.09f
+                val totalW = barW * 3 + gap * 2
+                val startX = b.left + (w - totalW) / 2f
+                val bottomY = b.bottom - h * 0.14f
+                val radius = barW * 0.35f
+
+                val heights = floatArrayOf(h * 0.36f, h * 0.58f, h * 0.76f)
+                for (i in 0..2) {
+                    val left = startX + i * (barW + gap)
+                    val top = bottomY - heights[i]
+                    canvas.drawRoundRect(RectF(left, top, left + barW, bottomY), radius, radius, fillPaint)
+                }
+            }
+
+            override fun setAlpha(alpha: Int) { fillPaint.alpha = alpha }
+            override fun setColorFilter(colorFilter: ColorFilter?) { fillPaint.colorFilter = colorFilter }
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        }
     }
 
     private fun makeDiceDrawable(): Drawable {
@@ -1037,7 +1301,11 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
     companion object {
         private const val TAG = "SupErenTema"
         private const val CENTER_ACTION_ID = -4616
+        private const val SOURCE_PICKER_ID = -4617
+        private const val WATCHLOG_ACTION_ID = -4618
+        private const val HIDDEN_BY_SUPEREN_TAG = "hidden_by_superen_dock"
         private const val PROP_CENTER_ACTION = "superen.dock.center_action"
+        private const val PROP_WATCHLOG_ACTION = "superen.dock.watchlog_action"
         private const val PROP_DOCK_REFRESH = "superen.dock.refresh"
         private const val PROP_DOCK_ACTIVE = "superen.dock.active"
     }

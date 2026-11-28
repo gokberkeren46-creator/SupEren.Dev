@@ -25,6 +25,10 @@ class TemaPrefs(context: Context) {
         get() = prefs.getString(KEY_OPACITY, OPACITIES[1].key) ?: OPACITIES[1].key // Default: Tok Koyu (%96)
         set(value) = prefs.edit().putString(KEY_OPACITY, value).apply()
 
+    var dockSmartActions: Boolean
+        get() = prefs.getBoolean(KEY_SMART_ACTIONS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SMART_ACTIONS, value).apply()
+
     fun currentAccent(): AccentPreset = PRESETS.firstOrNull { it.key == accentKey } ?: PRESETS[0]
     fun currentScale(): ScalePreset = SCALES.firstOrNull { it.key == scaleKey } ?: SCALES[1]
     fun currentOpacity(): OpacityPreset = OPACITIES.firstOrNull { it.key == opacityKey } ?: OPACITIES[1]
@@ -35,6 +39,7 @@ class TemaPrefs(context: Context) {
         private const val KEY_ACCENT = "accent_key"
         private const val KEY_SCALE = "scale_key"
         private const val KEY_OPACITY = "opacity_key"
+        private const val KEY_SMART_ACTIONS = "dock_smart_actions"
 
         val PRESETS = listOf(
             AccentPreset("indigo", "İndigo", 0xFF6366F1.toInt(), 0xFF818CF8.toInt()),

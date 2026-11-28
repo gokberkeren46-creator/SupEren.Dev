@@ -429,7 +429,8 @@ object NeIzlesemDialog {
 
             drawJob?.cancel()
             drawJob = scope.launch {
-                val picks = engine.drawThree(filter, null)
+                val activeApi = readCurrentHomeApi(activity)
+                val picks = engine.drawThree(filter, activeApi)
                 loadingBox.visibility = View.GONE
                 if (picks.isEmpty()) {
                     emptyNotice.visibility = View.VISIBLE
@@ -517,7 +518,7 @@ object NeIzlesemDialog {
                     }
 
                     val nameView = TextView(activity).apply {
-                        text = pick.response.name
+                        text = pick.displayTitle ?: pick.response.name
                         textSize = 12f
                         setTextColor(COLOR_TEXT_PRIMARY)
                         setTypeface(typeface, Typeface.BOLD)
@@ -551,10 +552,12 @@ object NeIzlesemDialog {
                     cardsRow.addView(card)
                     if (firstCard == null) firstCard = card
 
-                    val posterUrl = pick.response.posterUrl
+                    val useOverridePoster = !pick.posterOverrideUrl.isNullOrBlank()
+                    val posterUrl = if (useOverridePoster) pick.posterOverrideUrl else pick.response.posterUrl
                     if (!posterUrl.isNullOrBlank()) {
                         scope.launch {
-                            val bmp = loadPosterBitmap(posterUrl, pick.response.posterHeaders)
+                            val headers = if (useOverridePoster) null else pick.response.posterHeaders
+                            val bmp = loadPosterBitmap(posterUrl, headers)
                             if (bmp != null) posterImg.setImageBitmap(bmp)
                         }
                     }
@@ -579,6 +582,16 @@ object NeIzlesemDialog {
         val targetWidth = min(dp(560), (dm.widthPixels * 0.90f).toInt())
         dialog.window?.setLayout(targetWidth, WindowManager.LayoutParams.WRAP_CONTENT)
         drawBtn.requestFocus()
+    }
+
+    private fun readCurrentHomeApi(context: android.content.Context): String? {
+        return try {
+            val sp = with(com.lagradost.cloudstream3.utils.DataStore) { context.getSharedPrefs() }
+            sp.all.entries.firstOrNull { it.key.endsWith("home_api_used") && it.value is String }
+                ?.value as? String
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private suspend fun loadPosterBitmap(url: String, headers: Map<String, String>?): Bitmap? =

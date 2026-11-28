@@ -135,6 +135,37 @@ object TemaSettingsDialog {
             onChanged()
         }
 
+        val smartBtn = Button(context).apply {
+            isAllCaps = false
+            textSize = 11.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = dp(36)
+            minimumHeight = dp(36)
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        fun refreshSmart() {
+            if (prefs.dockSmartActions) {
+                smartBtn.text = "⚡ Alt Bar Kaynak & Eklenti İçi Arama: AÇIK"
+                smartBtn.background = focusableBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS, selectedBorder = true)
+            } else {
+                smartBtn.text = "○ Alt Bar Kaynak & Eklenti İçi Arama: KAPALI"
+                smartBtn.background = focusableBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
+            }
+        }
+        refreshSmart()
+        smartBtn.setOnClickListener {
+            prefs.dockSmartActions = !prefs.dockSmartActions
+            refreshSmart()
+            onChanged()
+        }
+
         // 1. Scale card (available on both Tablet & TV!)
         val scaleCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -306,6 +337,7 @@ object TemaSettingsDialog {
         root.addView(title)
         root.addView(subtitle)
         root.addView(toggleBtn)
+        root.addView(smartBtn)
         root.addView(scaleCard)
         root.addView(opacityCard)
         root.addView(colorCard)

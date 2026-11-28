@@ -33,7 +33,7 @@ import java.util.WeakHashMap
 /**
  * Attaches unobtrusive bottom-left (speed-adjusted remaining time) and
  * bottom-right (real wall-clock finish time) pills to CloudStream's active player.
- * Visible during: first 3 minutes, every 10 minutes for 30 seconds, or whenever paused.
+ * Visible during: first 2 minutes, every 10 minutes for 30 seconds, or whenever paused.
  */
 class TimeOverlayHook(private val prefs: SurePrefs) {
 
@@ -345,7 +345,7 @@ class TimeOverlayHook(private val prefs: SurePrefs) {
 
     companion object {
         private const val UPDATE_INTERVAL_MS = 500L
-        private const val INITIAL_SHOW_MS = 1L * 60_000L       // İlk 1 dakika
+        private const val INITIAL_SHOW_MS = 2L * 60_000L       // İlk 2 dakika
         private const val PERIODIC_INTERVAL_MS = 10L * 60_000L // Her 10 dakikada bir
         private const val PERIODIC_SHOW_MS = 30_000L           // 30 saniye görünür
         private const val FADE_MS = 350L

@@ -1,4 +1,4 @@
-version = 5
+version = 6
 
 cloudstream {
     description = "Gösterge - Sol altta hıza göre gerçek kalan süre, sağ altta bitiş saati. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"

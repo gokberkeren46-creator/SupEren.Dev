@@ -8,7 +8,6 @@ import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.utils.AppContextUtils
-import com.lagradost.cloudstream3.utils.AppUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -66,22 +65,29 @@ data class PickCandidate(
     val apiName: String,
     val sectionTitle: String,
     val score: Double?,
-    val tags: List<String>
+    val tags: List<String>,
+    val posterOverrideUrl: String? = null,
+    val displayTitle: String? = null
 )
 
 /**
- * Gathers watchable movie/series candidates from installed CloudStream providers (excluding Live TV & NSFW),
- * filters by format/category/minimum IMDb score, and opens the selected card directly in ResultFragment.
+ * v3 Hybrid TMDB + Installed Providers Engine:
+ *  1) Queries TMDB Discover (`tr-TR`) for real genres & ratings, then verifies in parallel
+ *     which candidates actually exist on the user's installed CloudStream sites!
+ *  2) Tops up any remaining slots from the local provider mainPage pool so 3 playable cards
+ *     are always returned fast.
  */
 class PoolEngine {
 
     private data class CachedMeta(val score: Double?, val tags: List<String>)
 
+    private val tmdbClient = TmdbClient()
     private var cachedPool: List<PickCandidate> = emptyList()
     private var cachedPoolAtMs: Long = 0L
     private var cachedScopeKey: String = ""
     private val metaCache = ConcurrentHashMap<String, CachedMeta>()
     private val recentShownUrls = LinkedHashSet<String>()
+    private val recentTmdbIds = LinkedHashSet<Int>()
 
     fun clear() {
         cachedPool = emptyList()
@@ -89,83 +95,194 @@ class PoolEngine {
         cachedScopeKey = ""
         metaCache.clear()
         recentShownUrls.clear()
+        recentTmdbIds.clear()
     }
 
     suspend fun drawThree(filter: FilterState, currentApiName: String?): List<PickCandidate> =
         withContext(Dispatchers.IO) {
-            val pool = loadPool(filter.scope, currentApiName)
-            if (pool.isEmpty()) return@withContext emptyList()
-
-            // 1. Filter by media format (Film / Dizi / Any)
-            val byFormat = pool.filter { matchesFormat(it.response.type, filter.format) }
-            if (byFormat.isEmpty()) return@withContext emptyList()
-
-            // 2. Prioritize category matches by section title or known tags
-            val byCategory = if (filter.category == FilterState.CATEGORY_ANY) {
-                byFormat
-            } else {
-                val direct = byFormat.filter { matchesCategory(it, filter.category) }
-                if (direct.size >= 3) direct else byFormat
-            }
-
-            // 3. Shuffle & avoid repeating immediately shown items when possible
-            val fresh = byCategory.filter { it.response.url !in recentShownUrls }.shuffled()
-            val fallback = byCategory.filter { it.response.url in recentShownUrls }.shuffled()
-            val ordered = fresh + fallback
-
-            // 4. If IMDb filter or strict category check is active, enrich top candidates via api.load()
-            val needsScore = filter.minImdb > 0.0
-            val needsCatVerify = filter.category != FilterState.CATEGORY_ANY
-
             val results = ArrayList<PickCandidate>(3)
             val seenTitles = HashSet<String>()
 
-            if (!needsScore && !needsCatVerify) {
-                for (c in ordered) {
-                    val norm = c.response.name.trim().lowercase(Locale.ROOT)
-                    if (seenTitles.add(norm)) {
-                        results.add(c)
-                        if (results.size == 3) break
-                    }
-                }
-            } else {
-                val batch = ordered.take(24)
-                val enriched = coroutineScope {
-                    batch.map { cand ->
-                        async { enrichCandidate(cand) }
-                    }.awaitAll()
-                }
-                for (c in enriched) {
-                    val norm = c.response.name.trim().lowercase(Locale.ROOT)
-                    if (norm in seenTitles) continue
-                    val scoreOk = !needsScore || (c.score != null && c.score >= filter.minImdb)
-                    val catOk = !needsCatVerify || matchesCategory(c, filter.category)
-                    if (scoreOk && catOk) {
-                        seenTitles.add(norm)
-                        results.add(c)
-                        if (results.size == 3) break
-                    }
-                }
-                // Relax category slightly if fewer than 3 matched strict score+category, keeping score filter
-                if (results.size < 3 && needsScore) {
-                    for (c in enriched) {
-                        val norm = c.response.name.trim().lowercase(Locale.ROOT)
-                        if (norm in seenTitles) continue
-                        if (c.score != null && c.score >= filter.minImdb) {
-                            seenTitles.add(norm)
-                            results.add(c)
-                            if (results.size == 3) break
-                        }
-                    }
+            // Phase 1: Hybrid Verified TMDB Discovery
+            val tmdbMatches = tryDrawFromTmdb(filter, currentApiName)
+            for (m in tmdbMatches) {
+                val norm = normalizeTitle(m.displayTitle ?: m.response.name)
+                if (norm.isNotEmpty() && seenTitles.add(norm)) {
+                    results.add(m)
+                    if (results.size == 3) break
                 }
             }
 
-            if (results.size == 3) {
+            // Phase 2: Fallback / top-up from installed providers' mainPage pool if < 3 matched
+            if (results.size < 3) {
+                val fallbackPicks = drawFromProviderPool(filter, currentApiName, 3 - results.size, seenTitles)
+                results.addAll(fallbackPicks)
+            }
+
+            if (results.isNotEmpty()) {
                 if (recentShownUrls.size > 60) recentShownUrls.clear()
                 results.forEach { recentShownUrls.add(it.response.url) }
             }
             results
         }
+
+    private suspend fun tryDrawFromTmdb(filter: FilterState, currentApiName: String?): List<PickCandidate> {
+        val apis = selectSearchApis(filter.scope, currentApiName)
+        if (apis.isEmpty()) return emptyList()
+
+        val rawTmdb = tmdbClient.discoverCandidates(filter.format, filter.category, filter.minImdb)
+        if (rawTmdb.isEmpty()) return emptyList()
+
+        val freshTmdb = rawTmdb.filter { it.id !in recentTmdbIds }
+            .ifEmpty { rawTmdb }
+            .take(10)
+
+        val verified = coroutineScope {
+            freshTmdb.map { item ->
+                async {
+                    verifyTmdbOnProviders(item, apis, filter.category)
+                }
+            }.awaitAll().filterNotNull()
+        }
+
+        if (recentTmdbIds.size > 80) recentTmdbIds.clear()
+        val picked = verified.take(3)
+        freshTmdb.take(6).forEach { recentTmdbIds.add(it.id) }
+        return picked
+    }
+
+    private suspend fun verifyTmdbOnProviders(
+        item: TmdbSuggestion,
+        apis: List<MainAPI>,
+        categoryLabel: String
+    ): PickCandidate? {
+        val queries = listOf(item.title, item.originalTitle)
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+
+        val targetNorms = queries.map { normalizeTitle(it) }.filter { it.isNotEmpty() }
+        if (targetNorms.isEmpty()) return null
+
+        // Query up to 4 shuffled providers concurrently with a tight 3.5s timeout
+        val candidateProviders = apis.shuffled().take(4)
+        val matches = coroutineScope {
+            candidateProviders.map { api ->
+                async {
+                    withTimeoutOrNull(3_500L) {
+                        findMatchInProvider(api, queries.first(), item, targetNorms)
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+
+        val best = matches.firstOrNull { it.url !in recentShownUrls } ?: matches.firstOrNull() ?: return null
+        val display = if (item.year != null && !item.title.contains(item.year)) {
+            "${item.title} (${item.year})"
+        } else {
+            item.title
+        }
+
+        return PickCandidate(
+            response = best,
+            apiName = best.apiName,
+            sectionTitle = categoryLabel,
+            score = item.score,
+            tags = listOf(categoryLabel),
+            posterOverrideUrl = item.posterUrl,
+            displayTitle = display
+        )
+    }
+
+    private suspend fun findMatchInProvider(
+        api: MainAPI,
+        query: String,
+        item: TmdbSuggestion,
+        targetNorms: List<String>
+    ): SearchResponse? {
+        return try {
+            val searchResults = api.search(query).orEmpty()
+            searchResults.firstOrNull { sr ->
+                val expectedFormat = if (item.isMovie) MediaFormat.MOVIE else MediaFormat.SERIES
+                if (!matchesFormat(sr.type, expectedFormat)) return@firstOrNull false
+                val srNorm = normalizeTitle(sr.name)
+                if (srNorm.isEmpty()) return@firstOrNull false
+                targetNorms.any { t ->
+                    srNorm == t ||
+                        (t.length >= 5 && srNorm.contains(t)) ||
+                        (srNorm.length >= 5 && t.contains(srNorm))
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun drawFromProviderPool(
+        filter: FilterState,
+        currentApiName: String?,
+        needed: Int,
+        seenTitles: MutableSet<String>
+    ): List<PickCandidate> {
+        val pool = loadPool(filter.scope, currentApiName)
+        if (pool.isEmpty()) return emptyList()
+
+        val byFormat = pool.filter { matchesFormat(it.response.type, filter.format) }
+        if (byFormat.isEmpty()) return emptyList()
+
+        val byCategory = if (filter.category == FilterState.CATEGORY_ANY) {
+            byFormat
+        } else {
+            val direct = byFormat.filter { matchesCategory(it, filter.category) }
+            if (direct.size >= needed) direct else byFormat
+        }
+
+        val fresh = byCategory.filter { it.response.url !in recentShownUrls }.shuffled()
+        val fallback = byCategory.filter { it.response.url in recentShownUrls }.shuffled()
+        val ordered = fresh + fallback
+
+        val needsScore = filter.minImdb > 0.0
+        val needsCatVerify = filter.category != FilterState.CATEGORY_ANY
+        val out = ArrayList<PickCandidate>(needed)
+
+        if (!needsScore && !needsCatVerify) {
+            for (c in ordered) {
+                val norm = normalizeTitle(c.response.name)
+                if (norm.isNotEmpty() && seenTitles.add(norm)) {
+                    out.add(c)
+                    if (out.size == needed) break
+                }
+            }
+        } else {
+            val batch = ordered.take(18)
+            val enriched = coroutineScope {
+                batch.map { cand -> async { enrichCandidate(cand) } }.awaitAll()
+            }
+            for (c in enriched) {
+                val norm = normalizeTitle(c.response.name)
+                if (norm.isEmpty() || norm in seenTitles) continue
+                val scoreOk = !needsScore || (c.score != null && c.score >= filter.minImdb)
+                val catOk = !needsCatVerify || matchesCategory(c, filter.category)
+                if (scoreOk && catOk) {
+                    seenTitles.add(norm)
+                    out.add(c)
+                    if (out.size == needed) break
+                }
+            }
+            if (out.size < needed && needsScore) {
+                for (c in enriched) {
+                    val norm = normalizeTitle(c.response.name)
+                    if (norm.isEmpty() || norm in seenTitles) continue
+                    if (c.score != null && c.score >= filter.minImdb) {
+                        seenTitles.add(norm)
+                        out.add(c)
+                        if (out.size == needed) break
+                    }
+                }
+            }
+        }
+        return out
+    }
 
     fun openCandidate(activity: Activity, candidate: PickCandidate) {
         try {
@@ -179,6 +296,27 @@ class PoolEngine {
             AppContextUtils.loadSearchResult(candidate.response, 0, null)
             return
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun selectSearchApis(scope: SourceScope, currentApiName: String?): List<MainAPI> {
+        val allApis = try {
+            APIHolder.apis.filter { isEligibleProvider(it) }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (allApis.isEmpty()) return emptyList()
+        return when (scope) {
+            SourceScope.CURRENT_SITE -> {
+                val match = if (!currentApiName.isNullOrBlank()) {
+                    allApis.filter { it.name.equals(currentApiName, ignoreCase = true) }
+                } else emptyList()
+                match.ifEmpty { allApis.shuffled().take(5) }
+            }
+            SourceScope.ALL_SITES -> {
+                val trApis = allApis.filter { it.lang.equals("tr", ignoreCase = true) }
+                (if (trApis.isNotEmpty()) trApis else allApis).shuffled().take(6)
+            }
         }
     }
 
@@ -198,66 +336,65 @@ class PoolEngine {
 
         val selectedApis = when (scope) {
             SourceScope.CURRENT_SITE -> {
-                val cur = currentApiName?.let { name -> allApis.firstOrNull { it.name.equals(name, ignoreCase = true) } }
-                if (cur != null) listOf(cur) else allApis.take(2)
+                val match = if (!currentApiName.isNullOrBlank()) {
+                    allApis.filter { it.name.equals(currentApiName, ignoreCase = true) }
+                } else emptyList()
+                match.ifEmpty { allApis.shuffled().take(6) }
             }
             SourceScope.ALL_SITES -> {
                 val trApis = allApis.filter { it.lang.equals("tr", ignoreCase = true) }
-                val base = if (trApis.isNotEmpty()) trApis else allApis
-                val cur = currentApiName?.let { name -> base.firstOrNull { it.name.equals(name, ignoreCase = true) } }
-                val others = base.filter { it !== cur }.shuffled().take(4)
-                listOfNotNull(cur) + others
+                val base = if (trApis.size >= 2) trApis else allApis
+                base.shuffled().take(8)
             }
         }
 
-        val collected = coroutineScope {
+        val gathered = coroutineScope {
             selectedApis.map { api ->
-                async { fetchFromProvider(api) }
+                async { fetchFromApi(api) }
             }.awaitAll().flatten()
         }
 
-        val dedup = LinkedHashMap<String, PickCandidate>()
-        for (c in collected) {
-            if (c.response.url.isNotBlank() && !dedup.containsKey(c.response.url)) {
-                dedup[c.response.url] = c
+        val deduped = LinkedHashMap<String, PickCandidate>()
+        for (item in gathered) {
+            if (item.response.url.isNotBlank() && item.response.name.isNotBlank()) {
+                deduped.putIfAbsent(item.response.url, item)
             }
         }
-
-        val list = dedup.values.toList()
-        if (list.isNotEmpty()) {
-            cachedPool = list
+        val finalPool = deduped.values.toList()
+        if (finalPool.isNotEmpty()) {
+            cachedPool = finalPool
             cachedPoolAtMs = now
             cachedScopeKey = scopeKey
         }
-        return list
+        return finalPool
     }
 
-    private suspend fun fetchFromProvider(api: MainAPI): List<PickCandidate> {
+    private suspend fun fetchFromApi(api: MainAPI): List<PickCandidate> {
         val out = ArrayList<PickCandidate>()
-        val pages = try { api.mainPage.take(4) } catch (_: Throwable) { emptyList() }
+        val pages = api.mainPage.take(4)
         if (pages.isEmpty()) return out
 
-        for (mp in pages) {
-            val resp = withTimeoutOrNull(4_000L) {
+        for (req in pages) {
+            val resp = withTimeoutOrNull(4_500L) {
                 try {
-                    val req = MainPageRequest(mp.name, mp.data, mp.horizontalImages)
-                    api.getMainPage(1, req)
+                    api.getMainPage(1, MainPageRequest(req.name, req.data, req.horizontalImages))
                 } catch (_: Throwable) {
                     null
                 }
             } ?: continue
 
-            for (section in resp.items) {
-                for (item in section.list) {
-                    if (item.type == TvType.Live || item.type == TvType.NSFW) continue
-                    val score = extractScore(item)
+            for (list in resp.items) {
+                val secName = list.name
+                for (sr in list.list) {
+                    if (isLiveOrInvalidType(sr.type)) continue
+                    val score = extractSearchScore(sr)
                     out.add(
                         PickCandidate(
-                            response = item,
+                            response = sr,
                             apiName = api.name,
-                            sectionTitle = "${mp.name} ${section.name}".trim(),
+                            sectionTitle = secName,
                             score = score,
-                            tags = emptyList()
+                            tags = listOf(secName)
                         )
                     )
                 }
@@ -267,65 +404,71 @@ class PoolEngine {
     }
 
     private suspend fun enrichCandidate(cand: PickCandidate): PickCandidate {
-        val url = cand.response.url
-        val cached = metaCache[url]
+        val cached = metaCache[cand.response.url]
         if (cached != null) {
             return cand.copy(
-                score = cand.score ?: cached.score,
-                tags = if (cand.tags.isNotEmpty()) cand.tags else cached.tags
+                score = cached.score ?: cand.score,
+                tags = (cand.tags + cached.tags).distinct()
             )
         }
-
-        val api = try {
-            APIHolder.getApiFromNameNull(cand.apiName)
-        } catch (_: Throwable) {
-            null
-        } ?: return cand
-
-        val loaded: LoadResponse? = withTimeoutOrNull(2_800L) {
+        val api = APIHolder.getApiFromNameNull(cand.apiName) ?: return cand
+        val loaded: LoadResponse? = withTimeoutOrNull(4_000L) {
             try {
-                api.load(url)
+                api.load(cand.response.url)
             } catch (_: Throwable) {
                 null
             }
         }
+        if (loaded == null) return cand
 
-        val score = cand.score ?: extractLoadScore(loaded)
-        val tags = loaded?.tags?.filter { it.isNotBlank() }.orEmpty()
-        metaCache[url] = CachedMeta(score, tags)
-        return cand.copy(score = score, tags = tags)
+        val loadedScore = extractLoadScore(loaded) ?: cand.score
+        val loadedTags = loaded.tags.orEmpty()
+        metaCache[cand.response.url] = CachedMeta(loadedScore, loadedTags)
+        return cand.copy(
+            score = loadedScore,
+            tags = (cand.tags + loadedTags).distinct()
+        )
+    }
+
+    private fun normalizeTitle(raw: String): String {
+        var s = raw.lowercase(Locale.ROOT)
+        s = s.replace(Regex("""\b(türkçe\s*dublaj|altyazılı|izle|1080p|720p|full\s*hd)\b"""), " ")
+        s = s.replace(Regex("""\(\s*(19|20)\d{2}\s*\)"""), " ")
+        s = s.replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+        return s
     }
 
     private fun isEligibleProvider(api: MainAPI): Boolean {
         if (!api.hasMainPage) return false
-        val types = try { api.supportedTypes } catch (_: Throwable) { emptySet() }
-        if (types.isEmpty()) return false
-        val hasVod = types.any {
-            it == TvType.Movie || it == TvType.TvSeries || it == TvType.Anime ||
-                it == TvType.AnimeMovie || it == TvType.AsianDrama || it == TvType.Cartoon ||
-                it == TvType.Documentary
-        }
-        return hasVod && !types.all { it == TvType.Live || it == TvType.NSFW }
+        val types = api.supportedTypes
+        if (types.contains(TvType.NSFW)) return false
+        if (types.size == 1 && types.contains(TvType.Live)) return false
+        return true
+    }
+
+    private fun isLiveOrInvalidType(type: TvType?): Boolean {
+        return type == TvType.Live || type == TvType.NSFW
     }
 
     private fun matchesFormat(type: TvType?, format: MediaFormat): Boolean {
         return when (format) {
-            MediaFormat.ANY -> type != TvType.Live && type != TvType.NSFW
-            MediaFormat.MOVIE -> type == TvType.Movie || type == TvType.AnimeMovie || type == null
-            MediaFormat.SERIES -> type == TvType.TvSeries || type == TvType.Anime ||
-                type == TvType.AsianDrama || type == TvType.Cartoon || type == TvType.OVA
+            MediaFormat.ANY -> !isLiveOrInvalidType(type)
+            MediaFormat.MOVIE -> type == TvType.Movie || type == TvType.AnimeMovie || type == TvType.Documentary
+            MediaFormat.SERIES -> type == TvType.TvSeries || type == TvType.Anime || type == TvType.AsianDrama || type == TvType.Cartoon
         }
     }
 
     private fun matchesCategory(cand: PickCandidate, category: String): Boolean {
+        if (category == FilterState.CATEGORY_ANY) return true
         val keywords = CATEGORY_KEYWORDS[category] ?: listOf(category.lowercase(Locale.ROOT))
-        val haystack = (cand.sectionTitle + " " + cand.tags.joinToString(" ")).lowercase(Locale("tr", "TR"))
-        return keywords.any { haystack.contains(it) }
+        val haystack = (cand.tags + cand.sectionTitle).joinToString(" ").lowercase(Locale.ROOT)
+        return keywords.any { kw -> haystack.contains(kw) }
     }
 
-    private fun extractScore(resp: SearchResponse): Double? {
+    private fun extractSearchScore(sr: SearchResponse): Double? {
         return try {
-            val scoreObj = resp.score ?: return null
+            val mScore = sr.javaClass.methods.firstOrNull { it.name == "getScore" && it.parameterTypes.isEmpty() }
+            val scoreObj = mScore?.invoke(sr) ?: return null
             val m = scoreObj.javaClass.getMethod("toDouble", Int::class.javaPrimitiveType)
             val v = (m.invoke(scoreObj, 10) as? Double) ?: return null
             if (v in 0.1..10.0) v else null

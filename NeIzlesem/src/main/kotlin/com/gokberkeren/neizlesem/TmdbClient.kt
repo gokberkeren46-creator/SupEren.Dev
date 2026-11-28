@@ -4,7 +4,10 @@ import com.lagradost.cloudstream3.ui.search.SearchSuggestionApi
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 data class TmdbSuggestion(
@@ -12,7 +15,7 @@ data class TmdbSuggestion(
     val title: String,
     val originalTitle: String,
     val isMovie: Boolean,
-    val score: Double?,
+    val tmdbPercent: Int?,
     val posterUrl: String?,
     val year: String?,
     val overview: String?
@@ -26,8 +29,9 @@ class TmdbClient {
         .followRedirects(true)
         .build()
 
-    // R8 in release CloudStream APKs inlines & strips private const fields on SearchSuggestionApi,
-    // so keep CloudStream's built-in client read key as an R8-proof fallback!
+    private val imdbCache = ConcurrentHashMap<String, Double>()
+    private val titlePercentCache = ConcurrentHashMap<String, Int>()
+
     private val resolvedApiKey: String by lazy {
         val fromReflection = try {
             val f = SearchSuggestionApi::class.java.getDeclaredField("TMDB_API_KEY")
@@ -39,7 +43,12 @@ class TmdbClient {
         fromReflection ?: FALLBACK_CS_TMDB_KEY
     }
 
-    fun discoverCandidates(format: MediaFormat, category: String, minScore: Double): List<TmdbSuggestion> {
+    fun discoverCandidates(
+        format: MediaFormat,
+        category: String,
+        minImdb: Double,
+        minTmdbPercent: Int
+    ): List<TmdbSuggestion> {
         val key = resolvedApiKey
         val types = when (format) {
             MediaFormat.MOVIE -> listOf(true)
@@ -47,13 +56,20 @@ class TmdbClient {
             MediaFormat.ANY -> listOf(true, false).shuffled()
         }
 
+        // Effective TMDB vote_average floor: exact minTmdbPercent/10, or loose pre-filter if only minImdb is set
+        val minTmdbVote = when {
+            minTmdbPercent > 0 -> minTmdbPercent / 10.0
+            minImdb > 0.0 -> (minImdb - 0.6).coerceAtLeast(5.0)
+            else -> 0.0
+        }
+
         val out = ArrayList<TmdbSuggestion>()
         for (isMovie in types) {
             val endpoint = if (isMovie) "movie" else "tv"
             val genreId = if (isMovie) MOVIE_GENRE_IDS[category] else TV_GENRE_IDS[category]
-            val maxPage = if (genreId != null || minScore >= 7.5) 5 else 10
+            val maxPage = if (genreId != null || minTmdbPercent >= 75 || minImdb >= 7.5) 5 else 10
             val page = Random.nextInt(1, maxPage + 1)
-            val minVotes = if (minScore >= 7.5) 200 else 80
+            val minVotes = if (minTmdbPercent >= 75 || minImdb >= 7.5) 200 else 80
 
             val sb = StringBuilder("https://api.themoviedb.org/3/discover/$endpoint")
                 .append("?api_key=").append(key)
@@ -63,8 +79,8 @@ class TmdbClient {
                 .append("&vote_count.gte=").append(minVotes)
                 .append("&page=").append(page)
 
-            if (minScore > 0.0) {
-                sb.append("&vote_average.gte=").append(minScore)
+            if (minTmdbVote > 0.0) {
+                sb.append("&vote_average.gte=").append(minTmdbVote)
             }
             if (genreId != null) {
                 sb.append("&with_genres=").append(genreId)
@@ -77,6 +93,81 @@ class TmdbClient {
             }
         }
         return out.shuffled()
+    }
+
+    /**
+     * Resolves real IMDb rating (0.0..10.0) for a TMDB item via external_ids -> Cinemeta!
+     */
+    fun fetchRealImdbRating(tmdbId: Int, isMovie: Boolean): Double? {
+        val cacheKey = "${if (isMovie) "m" else "t"}:$tmdbId"
+        imdbCache[cacheKey]?.let { return if (it < 0.0) null else it }
+
+        val endpoint = if (isMovie) "movie" else "tv"
+        val extUrl = "https://api.themoviedb.org/3/$endpoint/$tmdbId/external_ids?api_key=$resolvedApiKey"
+        val imdbId = try {
+            http.newCall(Request.Builder().url(extUrl).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else JSONObject(resp.body?.string().orEmpty()).optString("imdb_id", "").takeIf { it.startsWith("tt") }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (imdbId == null) {
+            imdbCache[cacheKey] = -1.0
+            return null
+        }
+
+        val cineType = if (isMovie) "movie" else "series"
+        val cineUrl = "https://v3-cinemeta.strem.io/meta/$cineType/$imdbId.json"
+        val rating = try {
+            http.newCall(Request.Builder().url(cineUrl).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else {
+                    val meta = JSONObject(resp.body?.string().orEmpty()).optJSONObject("meta")
+                    meta?.optString("imdbRating", "")?.toDoubleOrNull()?.takeIf { it in 0.1..10.0 }
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
+        imdbCache[cacheKey] = rating ?: -1.0
+        return rating
+    }
+
+    /**
+     * Looks up TMDB user approval percentage (0..100) by title for fallback pool items.
+     */
+    fun lookupTmdbPercentByTitle(rawTitle: String, isMovie: Boolean): Int? {
+        val clean = rawTitle.replace(Regex("""\(\s*(19|20)\d{2}\s*\)"""), "").trim()
+        if (clean.length < 2) return null
+        val cacheKey = "${if (isMovie) "m" else "t"}:${clean.lowercase()}"
+        titlePercentCache[cacheKey]?.let { return if (it < 0) null else it }
+
+        val endpoint = if (isMovie) "movie" else "tv"
+        val enc = URLEncoder.encode(clean, "UTF-8")
+        val url = "https://api.themoviedb.org/3/search/$endpoint?api_key=$resolvedApiKey&language=tr-TR&query=$enc&page=1"
+        val pct = try {
+            http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else {
+                    val first = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")?.optJSONObject(0)
+                    val vote = first?.optDouble("vote_average", 0.0) ?: 0.0
+                    if (vote > 0.1) (vote * 10.0).roundToInt().coerceIn(1, 100) else null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
+        titlePercentCache[cacheKey] = pct ?: -1
+        return pct
+    }
+
+    fun clear() {
+        imdbCache.clear()
+        titlePercentCache.clear()
     }
 
     private fun fetchDiscoverPage(url: String, isMovie: Boolean, out: MutableList<TmdbSuggestion>) {
@@ -94,7 +185,8 @@ class TmdbClient {
                     val origTitle = if (isMovie) obj.optString("original_title") else obj.optString("original_name")
                     val primary = trTitle.trim().ifEmpty { origTitle.trim() }
                     if (primary.isEmpty()) continue
-                    val vote = obj.optDouble("vote_average", 0.0).takeIf { it > 0.1 }
+                    val vote = obj.optDouble("vote_average", 0.0)
+                    val pct = if (vote > 0.1) (vote * 10.0).roundToInt().coerceIn(1, 100) else null
                     val posterPath = obj.optString("poster_path", "").trim()
                     val posterUrl = if (posterPath.startsWith("/")) {
                         "https://image.tmdb.org/t/p/w500$posterPath"
@@ -109,7 +201,7 @@ class TmdbClient {
                             title = primary,
                             originalTitle = origTitle.trim().ifEmpty { primary },
                             isMovie = isMovie,
-                            score = vote,
+                            tmdbPercent = pct,
                             posterUrl = posterUrl,
                             year = year,
                             overview = overview

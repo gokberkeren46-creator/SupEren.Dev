@@ -248,6 +248,36 @@ object NeIzlesemDialog {
         refreshImdb()
         imdbCard.addView(imdbRow)
 
+        // TMDB User Approval % row
+        val tmdbCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(dp(10), dp(6), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(7) }
+        }
+        tmdbCard.addView(sectionTitle("MİNİMUM TMDB BEĞENİ YÜZDESİ"))
+        val tmdbRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val tmdbBtns = FilterState.TMDB_PERCENT_OPTIONS.map { (lbl, pct) -> pct to chip(lbl) }
+        fun refreshTmdb() {
+            tmdbBtns.forEach { (pct, b) ->
+                val sel = filter.minTmdbPercent == pct
+                b.background = if (sel) focusBtn(0xFF10B981.toInt(), 0xFF34D399.toInt(), true)
+                else focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
+            }
+        }
+        tmdbBtns.forEach { (pct, b) ->
+            b.setOnClickListener {
+                filter = filter.copy(minTmdbPercent = pct)
+                refreshTmdb()
+            }
+            tmdbRow.addView(b)
+        }
+        refreshTmdb()
+        tmdbCard.addView(tmdbRow)
+
         // Source scope row
         val scopeCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -293,6 +323,7 @@ object NeIzlesemDialog {
         filterBox.addView(formatCard)
         filterBox.addView(catCard)
         filterBox.addView(imdbCard)
+        filterBox.addView(tmdbCard)
         filterBox.addView(scopeCard)
         filterBox.addView(drawBtn)
 
@@ -490,18 +521,18 @@ object NeIzlesemDialog {
                     }
                     posterHolder.addView(posterImg)
 
-                    // TMDB badge top-left so user clearly sees TMDB discovery is active
-                    if (pick.isFromTmdb) {
+                    // TMDB Approval % badge top-left
+                    if (pick.tmdbPercent != null) {
                         val tmdbBadge = TextView(activity).apply {
-                            text = "TMDB"
+                            text = "💚 %${pick.tmdbPercent}"
                             textSize = 9.5f
                             setTextColor(Color.WHITE)
                             setTypeface(typeface, Typeface.BOLD)
                             setPadding(dp(5), dp(2), dp(5), dp(2))
                             background = GradientDrawable().apply {
-                                setColor(0xDD0D9488.toInt())
+                                setColor(0xDD064E3B.toInt())
                                 cornerRadius = dp(6).toFloat()
-                                setStroke(dp(1), 0xFF2DD4BF.toInt())
+                                setStroke(dp(1), 0xFF34D399.toInt())
                             }
                         }
                         posterHolder.addView(

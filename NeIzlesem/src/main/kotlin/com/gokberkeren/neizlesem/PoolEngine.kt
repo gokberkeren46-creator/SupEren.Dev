@@ -32,6 +32,7 @@ data class FilterState(
     val format: MediaFormat = MediaFormat.ANY,
     val category: String = CATEGORY_ANY,
     val minImdb: Double = 0.0,
+    val minTmdbPercent: Int = 0,
     val scope: SourceScope = SourceScope.ALL_SITES
 ) {
     companion object {
@@ -57,6 +58,13 @@ data class FilterState(
             "7.5+" to 7.5,
             "8.0+" to 8.0
         )
+        val TMDB_PERCENT_OPTIONS = listOf(
+            "Farketmez" to 0,
+            "%60+" to 60,
+            "%70+" to 70,
+            "%75+" to 75,
+            "%80+" to 80
+        )
     }
 }
 
@@ -64,21 +72,14 @@ data class PickCandidate(
     val response: SearchResponse,
     val apiName: String,
     val sectionTitle: String,
-    val score: Double?,
+    val score: Double?,           // Real IMDb rating (0.0..10.0)
+    val tmdbPercent: Int? = null, // TMDB User Approval % (0..100)
     val tags: List<String>,
     val posterOverrideUrl: String? = null,
     val displayTitle: String? = null,
-    val overview: String? = null,
-    val isFromTmdb: Boolean = false
+    val overview: String? = null
 )
 
-/**
- * v3 Hybrid TMDB + Installed Providers Engine:
- *  1) Queries TMDB Discover (`tr-TR`) for real genres & ratings, then verifies in parallel
- *     which candidates actually exist on the user's installed CloudStream sites!
- *  2) Tops up any remaining slots from the local provider mainPage pool so 3 playable cards
- *     are always returned fast.
- */
 class PoolEngine {
 
     private data class CachedMeta(val score: Double?, val tags: List<String>)
@@ -98,6 +99,7 @@ class PoolEngine {
         metaCache.clear()
         recentShownUrls.clear()
         recentTmdbIds.clear()
+        tmdbClient.clear()
     }
 
     suspend fun drawThree(filter: FilterState, currentApiName: String?): List<PickCandidate> =
@@ -105,7 +107,7 @@ class PoolEngine {
             val results = ArrayList<PickCandidate>(3)
             val seenTitles = HashSet<String>()
 
-            // Phase 1: Hybrid Verified TMDB Discovery
+            // Phase 1: Hybrid Verified TMDB Discovery (enforcing BOTH minTmdbPercent AND minImdb!)
             val tmdbMatches = tryDrawFromTmdb(filter, currentApiName)
             for (m in tmdbMatches) {
                 val norm = normalizeTitle(m.displayTitle ?: m.response.name)
@@ -132,17 +134,29 @@ class PoolEngine {
         val apis = selectSearchApis(filter.scope, currentApiName)
         if (apis.isEmpty()) return emptyList()
 
-        val rawTmdb = tmdbClient.discoverCandidates(filter.format, filter.category, filter.minImdb)
+        val rawTmdb = tmdbClient.discoverCandidates(
+            format = filter.format,
+            category = filter.category,
+            minImdb = filter.minImdb,
+            minTmdbPercent = filter.minTmdbPercent
+        )
         if (rawTmdb.isEmpty()) return emptyList()
 
-        val freshTmdb = rawTmdb.filter { it.id !in recentTmdbIds }
-            .ifEmpty { rawTmdb }
+        val filteredByPct = if (filter.minTmdbPercent > 0) {
+            rawTmdb.filter { (it.tmdbPercent ?: 0) >= filter.minTmdbPercent }
+        } else {
+            rawTmdb
+        }
+        if (filteredByPct.isEmpty()) return emptyList()
+
+        val freshTmdb = filteredByPct.filter { it.id !in recentTmdbIds }
+            .ifEmpty { filteredByPct }
             .take(10)
 
         val verified = coroutineScope {
             freshTmdb.map { item ->
                 async {
-                    verifyTmdbOnProviders(item, apis, filter.category)
+                    verifyTmdbOnProviders(item, apis, filter)
                 }
             }.awaitAll().filterNotNull()
         }
@@ -156,7 +170,7 @@ class PoolEngine {
     private suspend fun verifyTmdbOnProviders(
         item: TmdbSuggestion,
         apis: List<MainAPI>,
-        categoryLabel: String
+        filter: FilterState
     ): PickCandidate? {
         val queries = listOf(item.title, item.originalTitle)
             .map { it.trim() }
@@ -166,7 +180,6 @@ class PoolEngine {
         val targetNorms = queries.map { normalizeTitle(it) }.filter { it.isNotEmpty() }
         if (targetNorms.isEmpty()) return null
 
-        // Query up to 5 shuffled providers concurrently, testing both Turkish & Original titles!
         val candidateProviders = apis.shuffled().take(5)
         val matches = coroutineScope {
             candidateProviders.map { api ->
@@ -179,6 +192,24 @@ class PoolEngine {
         }
 
         val best = matches.firstOrNull { it.url !in recentShownUrls } ?: matches.firstOrNull() ?: return null
+
+        // Resolve real IMDb rating (Cinemeta -> provider search score -> provider load score)
+        var imdbRating = tmdbClient.fetchRealImdbRating(item.id, item.isMovie)
+            ?: extractSearchScore(best)
+
+        if (imdbRating == null && filter.minImdb > 0.0) {
+            val api = APIHolder.getApiFromNameNull(best.apiName)
+            val loaded = withTimeoutOrNull(3_200L) {
+                try { api?.load(best.url) } catch (_: Throwable) { null }
+            }
+            imdbRating = extractLoadScore(loaded)
+        }
+
+        // Enforce strict minimum IMDb filter if selected!
+        if (filter.minImdb > 0.0 && (imdbRating == null || imdbRating < filter.minImdb)) {
+            return null
+        }
+
         val display = if (item.year != null && !item.title.contains(item.year)) {
             "${item.title} (${item.year})"
         } else {
@@ -188,13 +219,13 @@ class PoolEngine {
         return PickCandidate(
             response = best,
             apiName = best.apiName,
-            sectionTitle = categoryLabel,
-            score = item.score,
-            tags = listOf(categoryLabel),
+            sectionTitle = filter.category,
+            score = imdbRating,
+            tmdbPercent = item.tmdbPercent,
+            tags = listOf(filter.category),
             posterOverrideUrl = item.posterUrl,
             displayTitle = display,
-            overview = item.overview,
-            isFromTmdb = true
+            overview = item.overview
         )
     }
 
@@ -248,15 +279,18 @@ class PoolEngine {
         val fallback = byCategory.filter { it.response.url in recentShownUrls }.shuffled()
         val ordered = fresh + fallback
 
-        val needsScore = filter.minImdb > 0.0
+        val needsImdb = filter.minImdb > 0.0
+        val needsTmdbPct = filter.minTmdbPercent > 0
         val needsCatVerify = filter.category != FilterState.CATEGORY_ANY
         val out = ArrayList<PickCandidate>(needed)
 
-        if (!needsScore && !needsCatVerify) {
+        if (!needsImdb && !needsTmdbPct && !needsCatVerify) {
             for (c in ordered) {
                 val norm = normalizeTitle(c.response.name)
                 if (norm.isNotEmpty() && seenTitles.add(norm)) {
-                    out.add(c)
+                    val isMov = matchesFormat(c.response.type, MediaFormat.MOVIE)
+                    val pct = tmdbClient.lookupTmdbPercentByTitle(c.response.name, isMov)
+                    out.add(c.copy(tmdbPercent = pct))
                     if (out.size == needed) break
                 }
             }
@@ -268,23 +302,13 @@ class PoolEngine {
             for (c in enriched) {
                 val norm = normalizeTitle(c.response.name)
                 if (norm.isEmpty() || norm in seenTitles) continue
-                val scoreOk = !needsScore || (c.score != null && c.score >= filter.minImdb)
+                val scoreOk = !needsImdb || (c.score != null && c.score >= filter.minImdb)
+                val pctOk = !needsTmdbPct || (c.tmdbPercent != null && c.tmdbPercent >= filter.minTmdbPercent)
                 val catOk = !needsCatVerify || matchesCategory(c, filter.category)
-                if (scoreOk && catOk) {
+                if (scoreOk && pctOk && catOk) {
                     seenTitles.add(norm)
                     out.add(c)
                     if (out.size == needed) break
-                }
-            }
-            if (out.size < needed && needsScore) {
-                for (c in enriched) {
-                    val norm = normalizeTitle(c.response.name)
-                    if (norm.isEmpty() || norm in seenTitles) continue
-                    if (c.score != null && c.score >= filter.minImdb) {
-                        seenTitles.add(norm)
-                        out.add(c)
-                        if (out.size == needed) break
-                    }
                 }
             }
         }
@@ -411,14 +435,17 @@ class PoolEngine {
     }
 
     private suspend fun enrichCandidate(cand: PickCandidate): PickCandidate {
+        val isMov = matchesFormat(cand.response.type, MediaFormat.MOVIE)
+        val pct = cand.tmdbPercent ?: tmdbClient.lookupTmdbPercentByTitle(cand.response.name, isMov)
         val cached = metaCache[cand.response.url]
         if (cached != null) {
             return cand.copy(
                 score = cached.score ?: cand.score,
+                tmdbPercent = pct,
                 tags = (cand.tags + cached.tags).distinct()
             )
         }
-        val api = APIHolder.getApiFromNameNull(cand.apiName) ?: return cand
+        val api = APIHolder.getApiFromNameNull(cand.apiName) ?: return cand.copy(tmdbPercent = pct)
         val loaded: LoadResponse? = withTimeoutOrNull(4_000L) {
             try {
                 api.load(cand.response.url)
@@ -426,13 +453,14 @@ class PoolEngine {
                 null
             }
         }
-        if (loaded == null) return cand
+        if (loaded == null) return cand.copy(tmdbPercent = pct)
 
         val loadedScore = extractLoadScore(loaded) ?: cand.score
         val loadedTags = loaded.tags.orEmpty()
         metaCache[cand.response.url] = CachedMeta(loadedScore, loadedTags)
         return cand.copy(
             score = loadedScore,
+            tmdbPercent = pct,
             tags = (cand.tags + loadedTags).distinct()
         )
     }

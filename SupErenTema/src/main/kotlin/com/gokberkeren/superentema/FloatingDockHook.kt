@@ -285,7 +285,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
             extracted.add(idx, DockItem(WATCHLOG_ACTION_ID, watchLogAction.first, makeWatchLogDrawable()))
         }
 
-        val sig = "${prefs.scaleKey}|smart=${prefs.dockSmartActions}|ids=${extracted.joinToString(",") { it.id.toString() }}"
+        val sig = "${prefs.scaleKey}|tv=${isTvMode(activity)}|smart=${prefs.dockSmartActions}|ids=${extracted.joinToString(",") { it.id.toString() }}"
         val existingOverlay = dockOverlay
         if (dockHost === content &&
             existingOverlay != null &&
@@ -1100,6 +1100,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
 
     private fun extractMenuItems(navView: View, context: Context): List<DockItem> {
         return try {
+            val tv = isTvMode(context)
             val getMenu = navView.javaClass.getMethod("getMenu")
             val menu = getMenu.invoke(navView) as? Menu ?: return emptyList()
             val list = ArrayList<DockItem>()
@@ -1107,12 +1108,29 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 val mi = menu.getItem(i)
                 if (mi.isVisible) {
                     val titleStr = mi.title?.toString().orEmpty()
+                    val titleLower = titleStr.lowercase(Locale.ROOT)
                     val entryName = try {
                         context.resources.getResourceEntryName(mi.itemId).lowercase(Locale.ROOT)
                     } catch (_: Throwable) { "" }
+
+                    // Remove Library tab on BOTH Tablet and TV
+                    val isLibrary = entryName.contains("library") ||
+                        titleLower.contains("kütüphane") ||
+                        titleLower.contains("library")
+                    if (isLibrary) continue
+
+                    // Remove Downloads tab on TV (keep on Tablet)
+                    val isDownloads = entryName.contains("download") ||
+                        titleLower.contains("indir") ||
+                        titleLower.contains("download")
+                    if (tv && isDownloads) continue
+
                     val isSearch = entryName.contains("search") ||
-                        titleStr.lowercase(Locale.ROOT).let { it.contains("ara") || it.contains("search") }
-                    list.add(DockItem(mi.itemId, titleStr, mi.icon, isSearch))
+                        titleLower.contains("ara") ||
+                        titleLower.contains("search")
+
+                    val iconDrawable = if (isSearch) makeSearchDrawable() else mi.icon
+                    list.add(DockItem(mi.itemId, titleStr, iconDrawable, isSearch))
                 }
             }
             list
@@ -1192,6 +1210,41 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         val title = (raw["title"] as? String)?.takeIf { it.isNotBlank() } ?: defaultTitle
         val action = raw["action"] as? Runnable ?: return null
         return title to action
+    }
+
+    private fun makeSearchDrawable(): Drawable {
+        return object : Drawable() {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                color = Color.WHITE
+            }
+
+            override fun draw(canvas: Canvas) {
+                val b = bounds
+                val w = b.width().toFloat()
+                val h = b.height().toFloat()
+                paint.strokeWidth = (w * 0.115f).coerceAtLeast(2.2f)
+                // Full-size lens + crisp handle matching the outer bounds of Home / Globe / Dice icons
+                val cx = b.left + w * 0.43f
+                val cy = b.top + h * 0.43f
+                val r = w * 0.28f
+                canvas.drawCircle(cx, cy, r, paint)
+                val startOffset = r * 0.72f
+                canvas.drawLine(
+                    cx + startOffset,
+                    cy + startOffset,
+                    b.left + w * 0.86f,
+                    b.top + h * 0.86f,
+                    paint
+                )
+            }
+
+            override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+            override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        }
     }
 
     private fun makeGlobeSourceDrawable(): Drawable {

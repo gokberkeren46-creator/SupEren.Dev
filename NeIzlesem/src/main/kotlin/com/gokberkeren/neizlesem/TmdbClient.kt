@@ -14,7 +14,8 @@ data class TmdbSuggestion(
     val isMovie: Boolean,
     val score: Double?,
     val posterUrl: String?,
-    val year: String?
+    val year: String?,
+    val overview: String?
 )
 
 class TmdbClient {
@@ -25,18 +26,21 @@ class TmdbClient {
         .followRedirects(true)
         .build()
 
-    private val resolvedApiKey: String? by lazy {
-        try {
+    // R8 in release CloudStream APKs inlines & strips private const fields on SearchSuggestionApi,
+    // so keep CloudStream's built-in client read key as an R8-proof fallback!
+    private val resolvedApiKey: String by lazy {
+        val fromReflection = try {
             val f = SearchSuggestionApi::class.java.getDeclaredField("TMDB_API_KEY")
             f.isAccessible = true
             (f.get(null) as? String)?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             null
         }
+        fromReflection ?: FALLBACK_CS_TMDB_KEY
     }
 
     fun discoverCandidates(format: MediaFormat, category: String, minScore: Double): List<TmdbSuggestion> {
-        val key = resolvedApiKey ?: return emptyList()
+        val key = resolvedApiKey
         val types = when (format) {
             MediaFormat.MOVIE -> listOf(true)
             MediaFormat.SERIES -> listOf(false)
@@ -47,10 +51,9 @@ class TmdbClient {
         for (isMovie in types) {
             val endpoint = if (isMovie) "movie" else "tv"
             val genreId = if (isMovie) MOVIE_GENRE_IDS[category] else TV_GENRE_IDS[category]
-            // Pick a random popular page (1..6 when filtered, 1..10 when broad) for fresh variety
             val maxPage = if (genreId != null || minScore >= 7.5) 5 else 10
             val page = Random.nextInt(1, maxPage + 1)
-            val minVotes = if (minScore >= 7.5) 220 else 90
+            val minVotes = if (minScore >= 7.5) 200 else 80
 
             val sb = StringBuilder("https://api.themoviedb.org/3/discover/$endpoint")
                 .append("?api_key=").append(key)
@@ -68,7 +71,6 @@ class TmdbClient {
             }
 
             fetchDiscoverPage(sb.toString(), isMovie, out)
-            // If random high page came back sparse, try page 1 as backup
             if (out.size < 6 && page > 1) {
                 val page1Url = sb.toString().replace("&page=$page", "&page=1")
                 fetchDiscoverPage(page1Url, isMovie, out)
@@ -99,6 +101,7 @@ class TmdbClient {
                     } else null
                     val dateStr = if (isMovie) obj.optString("release_date") else obj.optString("first_air_date")
                     val year = dateStr.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+                    val overview = obj.optString("overview", "").trim().takeIf { it.isNotEmpty() }
 
                     out.add(
                         TmdbSuggestion(
@@ -108,7 +111,8 @@ class TmdbClient {
                             isMovie = isMovie,
                             score = vote,
                             posterUrl = posterUrl,
-                            year = year
+                            year = year,
+                            overview = overview
                         )
                     )
                 }
@@ -118,6 +122,8 @@ class TmdbClient {
     }
 
     companion object {
+        private const val FALLBACK_CS_TMDB_KEY = "e6333b32409e02a4a6eba6fb7ff866bb"
+
         private val MOVIE_GENRE_IDS = mapOf(
             "Aksiyon" to 28,
             "Komedi" to 35,

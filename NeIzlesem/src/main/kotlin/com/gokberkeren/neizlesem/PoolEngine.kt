@@ -67,7 +67,9 @@ data class PickCandidate(
     val score: Double?,
     val tags: List<String>,
     val posterOverrideUrl: String? = null,
-    val displayTitle: String? = null
+    val displayTitle: String? = null,
+    val overview: String? = null,
+    val isFromTmdb: Boolean = false
 )
 
 /**
@@ -164,13 +166,13 @@ class PoolEngine {
         val targetNorms = queries.map { normalizeTitle(it) }.filter { it.isNotEmpty() }
         if (targetNorms.isEmpty()) return null
 
-        // Query up to 4 shuffled providers concurrently with a tight 3.5s timeout
-        val candidateProviders = apis.shuffled().take(4)
+        // Query up to 5 shuffled providers concurrently, testing both Turkish & Original titles!
+        val candidateProviders = apis.shuffled().take(5)
         val matches = coroutineScope {
             candidateProviders.map { api ->
                 async {
-                    withTimeoutOrNull(3_500L) {
-                        findMatchInProvider(api, queries.first(), item, targetNorms)
+                    withTimeoutOrNull(4_200L) {
+                        findMatchInProvider(api, queries, item, targetNorms)
                     }
                 }
             }.awaitAll().filterNotNull()
@@ -190,32 +192,37 @@ class PoolEngine {
             score = item.score,
             tags = listOf(categoryLabel),
             posterOverrideUrl = item.posterUrl,
-            displayTitle = display
+            displayTitle = display,
+            overview = item.overview,
+            isFromTmdb = true
         )
     }
 
     private suspend fun findMatchInProvider(
         api: MainAPI,
-        query: String,
+        queries: List<String>,
         item: TmdbSuggestion,
         targetNorms: List<String>
     ): SearchResponse? {
-        return try {
-            val searchResults = api.search(query).orEmpty()
-            searchResults.firstOrNull { sr ->
-                val expectedFormat = if (item.isMovie) MediaFormat.MOVIE else MediaFormat.SERIES
-                if (!matchesFormat(sr.type, expectedFormat)) return@firstOrNull false
-                val srNorm = normalizeTitle(sr.name)
-                if (srNorm.isEmpty()) return@firstOrNull false
-                targetNorms.any { t ->
-                    srNorm == t ||
-                        (t.length >= 5 && srNorm.contains(t)) ||
-                        (srNorm.length >= 5 && t.contains(srNorm))
+        for (q in queries) {
+            try {
+                val searchResults = api.search(q).orEmpty()
+                val hit = searchResults.firstOrNull { sr ->
+                    val expectedFormat = if (item.isMovie) MediaFormat.MOVIE else MediaFormat.SERIES
+                    if (!matchesFormat(sr.type, expectedFormat)) return@firstOrNull false
+                    val srNorm = normalizeTitle(sr.name)
+                    if (srNorm.isEmpty()) return@firstOrNull false
+                    targetNorms.any { t ->
+                        srNorm == t ||
+                            (t.length >= 4 && srNorm.contains(t)) ||
+                            (srNorm.length >= 4 && t.contains(srNorm))
+                    }
                 }
+                if (hit != null) return hit
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
-            null
         }
+        return null
     }
 
     private suspend fun drawFromProviderPool(

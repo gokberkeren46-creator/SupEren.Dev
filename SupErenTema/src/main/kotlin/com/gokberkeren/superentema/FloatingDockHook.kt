@@ -760,7 +760,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 addState(intArrayOf(), normalBg)
             }
 
-            val showTitle = if (tv && tvDockVisible) (isTvFocused || isSelected) else (isSelected || id == SOURCE_PICKER_ID)
+            val showTitle = if (tv && tvDockVisible) (isTvFocused || isSelected) else isSelected
             val fgColor = if (isSelected || isTvFocused) Color.WHITE else 0xFFD0D9EC.toInt()
             holder.icon.setColorFilter(fgColor, PorterDuff.Mode.SRC_IN)
             holder.title.setTextColor(fgColor)

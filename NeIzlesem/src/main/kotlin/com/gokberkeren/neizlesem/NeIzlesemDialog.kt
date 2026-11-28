@@ -490,6 +490,33 @@ object NeIzlesemDialog {
                     }
                     posterHolder.addView(posterImg)
 
+                    // TMDB badge top-left so user clearly sees TMDB discovery is active
+                    if (pick.isFromTmdb) {
+                        val tmdbBadge = TextView(activity).apply {
+                            text = "TMDB"
+                            textSize = 9.5f
+                            setTextColor(Color.WHITE)
+                            setTypeface(typeface, Typeface.BOLD)
+                            setPadding(dp(5), dp(2), dp(5), dp(2))
+                            background = GradientDrawable().apply {
+                                setColor(0xDD0D9488.toInt())
+                                cornerRadius = dp(6).toFloat()
+                                setStroke(dp(1), 0xFF2DD4BF.toInt())
+                            }
+                        }
+                        posterHolder.addView(
+                            tmdbBadge,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.WRAP_CONTENT,
+                                FrameLayout.LayoutParams.WRAP_CONTENT,
+                                Gravity.TOP or Gravity.START
+                            ).apply {
+                                topMargin = dp(5)
+                                marginStart = dp(5)
+                            }
+                        )
+                    }
+
                     // IMDb badge top-right
                     if (pick.score != null) {
                         val scoreBadge = TextView(activity).apply {
@@ -543,6 +570,18 @@ object NeIzlesemDialog {
                     card.addView(posterHolder)
                     card.addView(nameView)
                     card.addView(metaView)
+
+                    if (!pick.overview.isNullOrBlank()) {
+                        val overviewView = TextView(activity).apply {
+                            text = pick.overview
+                            textSize = 9.8f
+                            setTextColor(0xFFCBD5E1.toInt())
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                            setPadding(dp(2), dp(4), dp(2), 0)
+                        }
+                        card.addView(overviewView)
+                    }
 
                     card.setOnClickListener {
                         dialog.dismiss()

@@ -263,26 +263,34 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         homeNavItemId = rawItems.first().id
         searchNavItemId = rawItems.firstOrNull { it.isSearch }?.id ?: -1
 
-        val extracted = rawItems.toMutableList()
+        val homeItem = rawItems.first()
+        val searchItem = rawItems.firstOrNull { it.isSearch }
+        val tailNativeItems = rawItems.filter { it.id != homeItem.id && it.id != searchItem?.id }
 
-        // 1) Optional Smart Source Picker item right after Home tab!
-        if (prefs.dockSmartActions) {
-            val insertIdx = 1.coerceAtMost(extracted.size)
-            extracted.add(insertIdx, DockItem(SOURCE_PICKER_ID, "Kaynak", makeGlobeSourceDrawable()))
+        // Deterministic dock order:
+        // [Ana Sayfa] -> [🔍 Arama] -> [🌐 Kaynak] -> [🎲 Ne İzlesem] -> [(⬇️ İndirilenler)] -> [📊 Günlük] -> [⚙️ Ayarlar]
+        val extracted = ArrayList<DockItem>()
+        extracted.add(homeItem)
+        if (searchItem != null) {
+            extracted.add(searchItem)
         }
-
-        // 2) Optional Center plugin action (e.g. Ne İzlesem dice button)
+        if (prefs.dockSmartActions) {
+            extracted.add(DockItem(SOURCE_PICKER_ID, "Kaynak", makeGlobeSourceDrawable()))
+        }
         val centerAction = readBridgeAction(PROP_CENTER_ACTION, "Ne İzlesem")
         if (centerAction != null) {
-            val mid = extracted.size / 2
-            extracted.add(mid, DockItem(CENTER_ACTION_ID, centerAction.first, makeDiceDrawable()))
+            extracted.add(DockItem(CENTER_ACTION_ID, centerAction.first, makeDiceDrawable()))
         }
-
-        // 3) Optional WatchLog plugin action (İzleme Günlüğü) right before Settings!
+        if (tailNativeItems.size > 1) {
+            // Keep middle native items (e.g. Downloads on Tablet) before WatchLog & Settings
+            extracted.addAll(tailNativeItems.dropLast(1))
+        }
         val watchLogAction = readBridgeAction(PROP_WATCHLOG_ACTION, "Günlük")
         if (watchLogAction != null) {
-            val idx = (extracted.size - 1).coerceAtLeast(0)
-            extracted.add(idx, DockItem(WATCHLOG_ACTION_ID, watchLogAction.first, makeWatchLogDrawable()))
+            extracted.add(DockItem(WATCHLOG_ACTION_ID, watchLogAction.first, makeWatchLogDrawable()))
+        }
+        if (tailNativeItems.isNotEmpty()) {
+            extracted.add(tailNativeItems.last()) // Settings always last
         }
 
         val sig = "${prefs.scaleKey}|tv=${isTvMode(activity)}|smart=${prefs.dockSmartActions}|ids=${extracted.joinToString(",") { it.id.toString() }}"

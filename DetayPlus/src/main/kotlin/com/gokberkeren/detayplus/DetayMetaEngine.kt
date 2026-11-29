@@ -1,0 +1,202 @@
+package com.gokberkeren.detayplus
+
+import com.lagradost.cloudstream3.ui.search.SearchSuggestionApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+data class RichDetailMeta(
+    val imdbScore: Double?,
+    val tmdbPercent: Int?,
+    val year: String?,
+    val durationLabel: String? // e.g. "2s 18dk" or "3 Sezon"
+) {
+    fun hasAnyData(): Boolean =
+        imdbScore != null || tmdbPercent != null || !year.isNullOrBlank() || !durationLabel.isNullOrBlank()
+}
+
+class DetayMetaEngine {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val cache = ConcurrentHashMap<String, RichDetailMeta>()
+
+    private val tmdbApiKey: String by lazy {
+        val fromReflection = try {
+            val f = SearchSuggestionApi::class.java.getDeclaredField("TMDB_API_KEY")
+            f.isAccessible = true
+            (f.get(null) as? String)?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+        fromReflection ?: FALLBACK_CS_TMDB_KEY
+    }
+
+    fun cleanTitle(rawTitle: String): Pair<String, Int?> {
+        val yearInParens = Regex("""\(\s*((?:19|20)\d{2})\s*\)""").find(rawTitle)?.groupValues?.get(1)?.toIntOrNull()
+        var t = rawTitle.trim()
+        val noisePatterns = listOf(
+            Regex("""(?i)\b(türkçe\s*dublaj|turkce\s*dublaj|tr\s*dublaj|altyazılı|altyazili|full\s*hd|1080p|720p|4k|hd\s*izle|film\s*izle|dizi\s*izle|izle)\b"""),
+            Regex("""\(\s*(?:19|20)\d{2}\s*\)"""),
+            Regex("""\[\s*.*?\s*]""")
+        )
+        for (p in noisePatterns) {
+            t = p.replace(t, " ")
+        }
+        val cleaned = t.replace(Regex("""\s+"""), " ").trim().trim('-', ':', '|')
+        return cleaned to yearInParens
+    }
+
+    suspend fun resolveMeta(rawTitle: String, yearHint: String?, isSeriesHint: Boolean?): RichDetailMeta? =
+        withContext(Dispatchers.IO) {
+            val (cleaned, parsedYear) = cleanTitle(rawTitle)
+            if (cleaned.length < 2) return@withContext null
+
+            val targetYear = yearHint?.trim()?.take(4)?.toIntOrNull() ?: parsedYear
+            val cacheKey = "${cleaned.lowercase(Locale.ROOT)}|${targetYear ?: 0}|${isSeriesHint ?: "any"}"
+            cache[cacheKey]?.let { return@withContext if (it === EMPTY_META) null else it }
+
+            val endpointOrder = when (isSeriesHint) {
+                true -> listOf("tv", "movie")
+                false -> listOf("movie", "tv")
+                null -> listOf("movie", "tv")
+            }
+
+            var resolved: RichDetailMeta? = null
+            for (ep in endpointOrder) {
+                val tmdbId = searchBestTmdbId(cleaned, targetYear, isSeries = (ep == "tv"))
+                if (tmdbId != null) {
+                    resolved = fetchDetailsAndImdb(tmdbId, isSeries = (ep == "tv"))
+                    if (resolved != null && resolved.hasAnyData()) break
+                }
+            }
+
+            cache[cacheKey] = resolved ?: EMPTY_META
+            resolved
+        }
+
+    private fun searchBestTmdbId(title: String, targetYear: Int?, isSeries: Boolean): Int? {
+        return try {
+            val ep = if (isSeries) "tv" else "movie"
+            val enc = URLEncoder.encode(title, "UTF-8")
+            val sb = StringBuilder("https://api.themoviedb.org/3/search/$ep")
+                .append("?api_key=").append(tmdbApiKey)
+                .append("&language=tr-TR")
+                .append("&query=").append(enc)
+                .append("&page=1")
+
+            http.newCall(Request.Builder().url(sb.toString()).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return null
+                if (arr.length() == 0) return null
+
+                // Prefer exact/close year match if targetYear is known
+                if (targetYear != null) {
+                    for (i in 0 until minOf(arr.length(), 6)) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val dateStr = if (isSeries) o.optString("first_air_date") else o.optString("release_date")
+                        val y = dateStr.take(4).toIntOrNull()
+                        if (y != null && abs(y - targetYear) <= 1) {
+                            return o.optInt("id", 0).takeIf { it > 0 }
+                        }
+                    }
+                }
+                arr.optJSONObject(0)?.optInt("id", 0)?.takeIf { it > 0 }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun fetchDetailsAndImdb(tmdbId: Int, isSeries: Boolean): RichDetailMeta? {
+        val ep = if (isSeries) "tv" else "movie"
+        val url = "https://api.themoviedb.org/3/$ep/$tmdbId?api_key=$tmdbApiKey&language=tr-TR&append_to_response=external_ids"
+
+        var tmdbPercent: Int? = null
+        var yearStr: String? = null
+        var durationStr: String? = null
+        var imdbId: String? = null
+
+        try {
+            http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val obj = JSONObject(resp.body?.string().orEmpty())
+
+                val vote = obj.optDouble("vote_average", 0.0)
+                if (vote > 0.1) {
+                    tmdbPercent = (vote * 10.0).roundToInt().coerceIn(1, 100)
+                }
+
+                val rawDate = if (isSeries) obj.optString("first_air_date") else obj.optString("release_date")
+                yearStr = rawDate.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+
+                if (isSeries) {
+                    val seasons = obj.optInt("number_of_seasons", 0)
+                    if (seasons > 0) {
+                        durationStr = "$seasons Sezon"
+                    }
+                } else {
+                    val runtime = obj.optInt("runtime", 0)
+                    if (runtime > 0) {
+                        val h = runtime / 60
+                        val m = runtime % 60
+                        durationStr = when {
+                            h > 0 && m > 0 -> "${h}s ${m}dk"
+                            h > 0 -> "${h} saat"
+                            else -> "$m dk"
+                        }
+                    }
+                }
+
+                imdbId = obj.optJSONObject("external_ids")
+                    ?.optString("imdb_id", "")
+                    ?.takeIf { it.startsWith("tt") }
+            }
+        } catch (_: Throwable) {
+            return null
+        }
+
+        val imdbScore = if (imdbId != null) fetchCinemetaImdb(imdbId!!, isSeries) else null
+        return RichDetailMeta(
+            imdbScore = imdbScore,
+            tmdbPercent = tmdbPercent,
+            year = yearStr,
+            durationLabel = durationStr
+        )
+    }
+
+    private fun fetchCinemetaImdb(imdbId: String, isSeries: Boolean): Double? {
+        val cineType = if (isSeries) "series" else "movie"
+        val url = "https://v3-cinemeta.strem.io/meta/$cineType/$imdbId.json"
+        return try {
+            http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val meta = JSONObject(resp.body?.string().orEmpty()).optJSONObject("meta")
+                meta?.optString("imdbRating", "")?.toDoubleOrNull()?.takeIf { it in 0.1..10.0 }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun clear() {
+        cache.clear()
+    }
+
+    companion object {
+        private const val FALLBACK_CS_TMDB_KEY = "e6333b32409e02a4a6eba6fb7ff866bb"
+        private val EMPTY_META = RichDetailMeta(null, null, null, null)
+    }
+}

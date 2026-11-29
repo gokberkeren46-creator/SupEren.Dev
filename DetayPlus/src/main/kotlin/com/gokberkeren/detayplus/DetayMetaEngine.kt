@@ -17,7 +17,7 @@ data class RichDetailMeta(
     val imdbScore: Double?,
     val tmdbPercent: Int?,
     val year: String?,
-    val durationLabel: String? // e.g. "2s 18dk" or "3 Sezon"
+    val durationLabel: String?
 ) {
     fun hasAnyData(): Boolean =
         imdbScore != null || tmdbPercent != null || !year.isNullOrBlank() || !durationLabel.isNullOrBlank()
@@ -48,15 +48,31 @@ class DetayMetaEngine {
         val yearInParens = Regex("""\(\s*((?:19|20)\d{2})\s*\)""").find(rawTitle)?.groupValues?.get(1)?.toIntOrNull()
         var t = rawTitle.trim()
         val noisePatterns = listOf(
-            Regex("""(?i)\b(türkçe\s*dublaj|turkce\s*dublaj|tr\s*dublaj|altyazılı|altyazili|full\s*hd|1080p|720p|4k|hd\s*izle|film\s*izle|dizi\s*izle|izle)\b"""),
+            Regex("""(?i)\b(\d+\.\s*sezon|sezon\s*\d+|season\s*\d+|\d+\.\s*bölüm|bölüm\s*\d+)\b"""),
+            Regex("""(?i)\b(türkçe\s*dublaj|turkce\s*dublaj|tr\s*dublaj|türkçe\s*altyazılı|altyazılı|altyazili|full\s*hd|1080p|720p|4k|hd\s*izle|film\s*izle|dizi\s*izle|izle)\b"""),
             Regex("""\(\s*(?:19|20)\d{2}\s*\)"""),
             Regex("""\[\s*.*?\s*]""")
         )
         for (p in noisePatterns) {
             t = p.replace(t, " ")
         }
-        val cleaned = t.replace(Regex("""\s+"""), " ").trim().trim('-', ':', '|')
+        val cleaned = t.replace(Regex("""\s+"""), " ").trim().trim('-', ':', '|', '/')
         return cleaned to yearInParens
+    }
+
+    /**
+     * Generates candidate search queries for dual-language Turkish titles like
+     * "Başlangıç - Inception" or "Başlangıç / Inception".
+     */
+    private fun buildSearchQueries(cleaned: String): List<String> {
+        val out = LinkedHashSet<String>()
+        out.add(cleaned)
+        for (sep in listOf(" - ", " / ", " | ", " : ", ": ")) {
+            if (cleaned.contains(sep)) {
+                cleaned.split(sep).map { it.trim() }.filter { it.length >= 2 }.forEach { out.add(it) }
+            }
+        }
+        return out.toList()
     }
 
     suspend fun resolveMeta(rawTitle: String, yearHint: String?, isSeriesHint: Boolean?): RichDetailMeta? =
@@ -74,12 +90,16 @@ class DetayMetaEngine {
                 null -> listOf("movie", "tv")
             }
 
+            val queries = buildSearchQueries(cleaned)
             var resolved: RichDetailMeta? = null
-            for (ep in endpointOrder) {
-                val tmdbId = searchBestTmdbId(cleaned, targetYear, isSeries = (ep == "tv"))
-                if (tmdbId != null) {
-                    resolved = fetchDetailsAndImdb(tmdbId, isSeries = (ep == "tv"))
-                    if (resolved != null && resolved.hasAnyData()) break
+
+            outer@ for (q in queries) {
+                for (ep in endpointOrder) {
+                    val tmdbId = searchBestTmdbId(q, targetYear, isSeries = (ep == "tv"))
+                    if (tmdbId != null) {
+                        resolved = fetchDetailsAndImdb(tmdbId, isSeries = (ep == "tv"))
+                        if (resolved != null && resolved.hasAnyData()) break@outer
+                    }
                 }
             }
 
@@ -102,7 +122,6 @@ class DetayMetaEngine {
                 val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return null
                 if (arr.length() == 0) return null
 
-                // Prefer exact/close year match if targetYear is known
                 if (targetYear != null) {
                     for (i in 0 until minOf(arr.length(), 6)) {
                         val o = arr.optJSONObject(i) ?: continue

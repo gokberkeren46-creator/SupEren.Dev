@@ -29,7 +29,7 @@ import java.util.WeakHashMap
 
 /**
  * Injects a sleek, non-focusable single-row badge strip (`[⭐ 8.1 IMDb] [💚 %84 TMDB] [📅 2023] [⏱ 2s 18dk]`)
- * directly underneath `result_title` on both `ResultFragmentPhone` and `ResultFragmentTv`.
+ * directly underneath the title block inside `result_data_holder` on both Phone/Tablet and TV.
  */
 class ResultBadgeStripHook(
     private val prefs: DetayPrefs,
@@ -49,7 +49,13 @@ class ResultBadgeStripHook(
     fun register(application: Application, initialActivity: Activity?) {
         registeredApp = application
         application.registerActivityLifecycleCallbacks(activityCallbacks)
-        (initialActivity as? FragmentActivity)?.let { attachToActivity(it) }
+        (initialActivity as? FragmentActivity)?.let { act ->
+            attachToActivity(act)
+            // Also scan any already-open ResultFragment immediately!
+            scanExistingResultFragment(act.supportFragmentManager)?.let { f ->
+                startWatchingResultPage(f)
+            }
+        }
     }
 
     fun unregister() {
@@ -86,8 +92,27 @@ class ResultBadgeStripHook(
         }
     }
 
-    private fun isResultFragment(f: Fragment): Boolean =
-        f.javaClass.simpleName.startsWith("ResultFragment")
+    private fun isResultFragment(f: Fragment): Boolean {
+        if (f.javaClass.simpleName.startsWith("ResultFragment")) return true
+        val v = f.view ?: return false
+        val ctx = v.context ?: return false
+        val titleId = ctx.resources.getIdentifier("result_title", "id", ctx.packageName)
+        return titleId != 0 && v.findViewById<View>(titleId) != null
+    }
+
+    private fun scanExistingResultFragment(fm: FragmentManager): Fragment? {
+        val list = try { fm.fragments } catch (_: Throwable) { return null }
+        for (f in list) {
+            if (f == null || !f.isAdded) continue
+            if (isResultFragment(f)) return f
+            val childFm = try { f.childFragmentManager } catch (_: Throwable) { null }
+            if (childFm != null) {
+                val nested = scanExistingResultFragment(childFm)
+                if (nested != null) return nested
+            }
+        }
+        return null
+    }
 
     private fun startWatchingResultPage(fragment: Fragment) {
         monitorJob?.cancel()
@@ -96,27 +121,31 @@ class ResultBadgeStripHook(
         if (!prefs.enabled) return
 
         monitorJob = scope.launch {
-            repeat(24) {
-                if (!isActive || !fragment.isAdded || !prefs.enabled) return@launch
-                if (tryResolveAndRender(fragment)) return@launch
-                delay(400L)
+            // Stay alive while on this ResultFragment so late-loading titles & in-page recommendation clicks both update!
+            while (isActive && fragment.isAdded) {
+                if (prefs.enabled) {
+                    tryResolveAndRender(fragment)
+                }
+                delay(600L)
             }
         }
     }
 
-    private suspend fun tryResolveAndRender(fragment: Fragment): Boolean {
-        val root = fragment.view as? ViewGroup ?: return false
+    private suspend fun tryResolveAndRender(fragment: Fragment) {
+        val root = fragment.view as? ViewGroup ?: return
         val ctx = root.context
         val pkg = ctx.packageName
 
         val titleId = ctx.resources.getIdentifier("result_title", "id", pkg)
-        if (titleId == 0) return false
-        val titleView = root.findViewById<TextView>(titleId) ?: return false
+        if (titleId == 0) return
+        val titleView = root.findViewById<TextView>(titleId) ?: return
         val rawTitle = titleView.text?.toString()?.trim().orEmpty()
-        if (rawTitle.isEmpty()) return false // Still loading
+        if (rawTitle.isEmpty()) return // Still loading
 
-        if (rawTitle == resolvedForTitle && root.findViewWithTag<View>(STRIP_TAG) != null) {
-            return true
+        // Already rendered for this exact title & still attached?
+        val existing = root.findViewWithTag<View>(STRIP_TAG)
+        if (rawTitle == resolvedForTitle && existing != null && existing.isAttachedToWindow) {
+            return
         }
 
         val yearId = ctx.resources.getIdentifier("result_meta_year", "id", pkg)
@@ -124,13 +153,12 @@ class ResultBadgeStripHook(
         val isSeriesHint = detectIsSeries(root, pkg)
 
         resolvedForTitle = rawTitle
-        val meta = engine.resolveMeta(rawTitle, yearHint, isSeriesHint) ?: return true
-        if (!meta.hasAnyData() || !fragment.isAdded) return true
+        val meta = engine.resolveMeta(rawTitle, yearHint, isSeriesHint) ?: return
+        if (!meta.hasAnyData() || !fragment.isAdded) return
 
-        val currentRoot = fragment.view as? ViewGroup ?: return true
-        val currentTitleView = currentRoot.findViewById<TextView>(titleId) ?: return true
+        val currentRoot = fragment.view as? ViewGroup ?: return
+        val currentTitleView = currentRoot.findViewById<TextView>(titleId) ?: return
         renderStripBelowTitle(currentRoot, currentTitleView, meta)
-        return true
     }
 
     private fun detectIsSeries(root: ViewGroup, pkg: String): Boolean? {
@@ -150,12 +178,48 @@ class ResultBadgeStripHook(
         return null
     }
 
+    /**
+     * Finds the vertical LinearLayout (`result_data_holder` or nearest vertical LinearLayout ancestor
+     * of `titleView`) and returns `(container, insertionIndex)` right after the child holding `titleView`.
+     */
+    private fun findVerticalInsertTarget(root: ViewGroup, titleView: View): Pair<LinearLayout, Int>? {
+        val ctx = root.context
+        val dataHolderId = ctx.resources.getIdentifier("result_data_holder", "id", ctx.packageName)
+        val dataHolder = if (dataHolderId != 0) root.findViewById<LinearLayout>(dataHolderId) else null
+
+        if (dataHolder != null && dataHolder.orientation == LinearLayout.VERTICAL) {
+            // Walk up from titleView until we hit a direct child of dataHolder
+            var cur: View? = titleView
+            while (cur != null && cur.parent !== dataHolder) {
+                cur = cur.parent as? View
+            }
+            if (cur != null) {
+                val idx = (dataHolder.indexOfChild(cur) + 1).coerceIn(0, dataHolder.childCount)
+                return dataHolder to idx
+            }
+            return dataHolder to 0
+        }
+
+        // Fallback: walk up to nearest vertical LinearLayout ancestor
+        var child: View = titleView
+        var p = titleView.parent
+        while (p is ViewGroup) {
+            if (p is LinearLayout && p.orientation == LinearLayout.VERTICAL) {
+                val idx = (p.indexOfChild(child) + 1).coerceIn(0, p.childCount)
+                return p to idx
+            }
+            child = p
+            p = p.parent
+        }
+        return null
+    }
+
     private fun renderStripBelowTitle(root: ViewGroup, titleView: TextView, meta: RichDetailMeta) {
         root.findViewWithTag<View>(STRIP_TAG)?.let { old ->
             (old.parent as? ViewGroup)?.removeView(old)
         }
 
-        val parent = titleView.parent as? ViewGroup ?: return
+        val (targetContainer, insertIdx) = findVerticalInsertTarget(root, titleView) ?: return
         val ctx = root.context
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * d).toInt()
@@ -227,11 +291,10 @@ class ResultBadgeStripHook(
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
             topMargin = dp(5)
-            bottomMargin = dp(4)
+            bottomMargin = dp(5)
         }
 
-        val insertIdx = (parent.indexOfChild(titleView) + 1).coerceIn(0, parent.childCount)
-        parent.addView(scrollWrapper, insertIdx, lp)
+        targetContainer.addView(scrollWrapper, insertIdx.coerceIn(0, targetContainer.childCount), lp)
         stripRef = WeakReference(scrollWrapper)
     }
 

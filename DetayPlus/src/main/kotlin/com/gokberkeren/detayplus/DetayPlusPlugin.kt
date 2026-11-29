@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 
@@ -22,13 +23,23 @@ class DetayPlusPlugin : Plugin() {
         hook = badgeHook
 
         val app = context.applicationContext as? Application
-        val initialAct = context as? Activity
+        // CloudStream passes applicationContext to Plugin.load(); fall back to CommonActivity.activity
+        // so the hook attaches immediately without requiring an app restart!
+        val initialAct = (context as? Activity) ?: try {
+            CommonActivity.activity
+        } catch (_: Throwable) {
+            null
+        }
         if (app != null) {
             badgeHook.register(app, initialAct)
         }
 
         openSettings = { ctx ->
-            val targetAct = badgeHook.currentActivity() ?: (ctx as? Activity)
+            val targetAct = badgeHook.currentActivity() ?: (ctx as? Activity) ?: try {
+                CommonActivity.activity
+            } catch (_: Throwable) {
+                null
+            }
             if (targetAct != null) {
                 DetaySettingsDialog.show(targetAct, prefs) {
                     badgeHook.refreshStyle()
@@ -36,7 +47,7 @@ class DetayPlusPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "DetayPlus loaded")
+        Log.i(TAG, "DetayPlus v2 loaded (initialAct=${initialAct != null})")
     }
 
     override fun beforeUnload() {

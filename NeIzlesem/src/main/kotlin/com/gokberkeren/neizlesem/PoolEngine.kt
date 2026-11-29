@@ -28,9 +28,27 @@ enum class SourceScope(val label: String) {
     CURRENT_SITE("Sadece Açık Site")
 }
 
+enum class YearPeriod(val label: String, val minYear: Int?, val maxYear: Int?) {
+    ANY("Farketmez", null, null),
+    PRE_2000("2000 Öncesi", null, 1999),
+    Y2000_2014("2000 – 2014", 2000, 2014),
+    Y2015_2019("2015 – 2019", 2015, 2019),
+    Y2020_2024("2020 – 2024", 2020, 2024),
+    Y2025_PLUS("2025 ve Sonrası", 2025, null);
+
+    fun matches(year: Int?): Boolean {
+        if (this == ANY) return true
+        val y = year ?: return false
+        if (minYear != null && y < minYear) return false
+        if (maxYear != null && y > maxYear) return false
+        return true
+    }
+}
+
 data class FilterState(
     val format: MediaFormat = MediaFormat.ANY,
     val category: String = CATEGORY_ANY,
+    val yearPeriod: YearPeriod = YearPeriod.ANY,
     val minImdb: Double = 0.0,
     val minTmdbPercent: Int = 0,
     val scope: SourceScope = SourceScope.ALL_SITES
@@ -74,6 +92,7 @@ data class PickCandidate(
     val sectionTitle: String,
     val score: Double?,           // Real IMDb rating (0.0..10.0)
     val tmdbPercent: Int? = null, // TMDB User Approval % (0..100)
+    val year: Int? = null,
     val tags: List<String>,
     val posterOverrideUrl: String? = null,
     val displayTitle: String? = null,
@@ -82,7 +101,7 @@ data class PickCandidate(
 
 class PoolEngine {
 
-    private data class CachedMeta(val score: Double?, val tags: List<String>)
+    private data class CachedMeta(val score: Double?, val year: Int?, val tags: List<String>)
 
     private val tmdbClient = TmdbClient()
     private var cachedPool: List<PickCandidate> = emptyList()
@@ -138,7 +157,8 @@ class PoolEngine {
             format = filter.format,
             category = filter.category,
             minImdb = filter.minImdb,
-            minTmdbPercent = filter.minTmdbPercent
+            minTmdbPercent = filter.minTmdbPercent,
+            yearPeriod = filter.yearPeriod
         )
         if (rawTmdb.isEmpty()) return emptyList()
 
@@ -222,6 +242,7 @@ class PoolEngine {
             sectionTitle = filter.category,
             score = imdbRating,
             tmdbPercent = item.tmdbPercent,
+            year = item.year?.toIntOrNull(),
             tags = listOf(filter.category),
             posterOverrideUrl = item.posterUrl,
             displayTitle = display,
@@ -235,12 +256,18 @@ class PoolEngine {
         item: TmdbSuggestion,
         targetNorms: List<String>
     ): SearchResponse? {
+        val targetYear = item.year?.toIntOrNull()
         for (q in queries) {
             try {
                 val searchResults = api.search(q).orEmpty()
                 val hit = searchResults.firstOrNull { sr ->
                     val expectedFormat = if (item.isMovie) MediaFormat.MOVIE else MediaFormat.SERIES
                     if (!matchesFormat(sr.type, expectedFormat)) return@firstOrNull false
+                    // Prevent matching an old/new remake if the provider title explicitly carries a year
+                    val srYear = extractYearFromTitle(sr.name)
+                    if (targetYear != null && srYear != null && kotlin.math.abs(srYear - targetYear) > 1) {
+                        return@firstOrNull false
+                    }
                     val srNorm = normalizeTitle(sr.name)
                     if (srNorm.isEmpty()) return@firstOrNull false
                     targetNorms.any { t ->
@@ -281,10 +308,11 @@ class PoolEngine {
 
         val needsImdb = filter.minImdb > 0.0
         val needsTmdbPct = filter.minTmdbPercent > 0
+        val needsYear = filter.yearPeriod != YearPeriod.ANY
         val needsCatVerify = filter.category != FilterState.CATEGORY_ANY
         val out = ArrayList<PickCandidate>(needed)
 
-        if (!needsImdb && !needsTmdbPct && !needsCatVerify) {
+        if (!needsImdb && !needsTmdbPct && !needsYear && !needsCatVerify) {
             for (c in ordered) {
                 val norm = normalizeTitle(c.response.name)
                 if (norm.isNotEmpty() && seenTitles.add(norm)) {
@@ -295,7 +323,7 @@ class PoolEngine {
                 }
             }
         } else {
-            val batch = ordered.take(18)
+            val batch = ordered.take(20)
             val enriched = coroutineScope {
                 batch.map { cand -> async { enrichCandidate(cand) } }.awaitAll()
             }
@@ -304,8 +332,9 @@ class PoolEngine {
                 if (norm.isEmpty() || norm in seenTitles) continue
                 val scoreOk = !needsImdb || (c.score != null && c.score >= filter.minImdb)
                 val pctOk = !needsTmdbPct || (c.tmdbPercent != null && c.tmdbPercent >= filter.minTmdbPercent)
+                val yearOk = !needsYear || filter.yearPeriod.matches(c.year)
                 val catOk = !needsCatVerify || matchesCategory(c, filter.category)
-                if (scoreOk && pctOk && catOk) {
+                if (scoreOk && pctOk && yearOk && catOk) {
                     seenTitles.add(norm)
                     out.add(c)
                     if (out.size == needed) break
@@ -437,15 +466,17 @@ class PoolEngine {
     private suspend fun enrichCandidate(cand: PickCandidate): PickCandidate {
         val isMov = matchesFormat(cand.response.type, MediaFormat.MOVIE)
         val pct = cand.tmdbPercent ?: tmdbClient.lookupTmdbPercentByTitle(cand.response.name, isMov)
+        val titleYear = cand.year ?: extractYearFromTitle(cand.response.name)
         val cached = metaCache[cand.response.url]
         if (cached != null) {
             return cand.copy(
                 score = cached.score ?: cand.score,
                 tmdbPercent = pct,
+                year = cached.year ?: titleYear,
                 tags = (cand.tags + cached.tags).distinct()
             )
         }
-        val api = APIHolder.getApiFromNameNull(cand.apiName) ?: return cand.copy(tmdbPercent = pct)
+        val api = APIHolder.getApiFromNameNull(cand.apiName) ?: return cand.copy(tmdbPercent = pct, year = titleYear)
         val loaded: LoadResponse? = withTimeoutOrNull(4_000L) {
             try {
                 api.load(cand.response.url)
@@ -453,16 +484,23 @@ class PoolEngine {
                 null
             }
         }
-        if (loaded == null) return cand.copy(tmdbPercent = pct)
+        if (loaded == null) return cand.copy(tmdbPercent = pct, year = titleYear)
 
         val loadedScore = extractLoadScore(loaded) ?: cand.score
+        val loadedYear = loaded.year ?: titleYear
         val loadedTags = loaded.tags.orEmpty()
-        metaCache[cand.response.url] = CachedMeta(loadedScore, loadedTags)
+        metaCache[cand.response.url] = CachedMeta(loadedScore, loadedYear, loadedTags)
         return cand.copy(
             score = loadedScore,
             tmdbPercent = pct,
+            year = loadedYear,
             tags = (cand.tags + loadedTags).distinct()
         )
+    }
+
+    private fun extractYearFromTitle(raw: String): Int? {
+        val m = Regex("""\b(19\d{2}|20\d{2})\b""").find(raw) ?: return null
+        return m.groupValues[1].toIntOrNull()
     }
 
     private fun normalizeTitle(raw: String): String {

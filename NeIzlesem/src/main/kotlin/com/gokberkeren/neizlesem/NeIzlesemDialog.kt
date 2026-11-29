@@ -278,6 +278,50 @@ object NeIzlesemDialog {
         refreshTmdb()
         tmdbCard.addView(tmdbRow)
 
+        // Year Period row (2x3 grid so full period labels stay wide & readable)
+        val yearCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(dp(10), dp(6), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(7) }
+        }
+        yearCard.addView(sectionTitle("YAPIM YILI"))
+        val yearBtns = mutableListOf<Pair<YearPeriod, Button>>()
+        YearPeriod.values().toList().chunked(3).forEachIndexed { rIdx, rowPeriods ->
+            val rLayout = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (rIdx > 0) topMargin = dp(4)
+                }
+            }
+            rowPeriods.forEach { yp ->
+                val b = chip(yp.label)
+                yearBtns.add(yp to b)
+                rLayout.addView(b)
+            }
+            yearCard.addView(rLayout)
+        }
+        fun refreshYears() {
+            yearBtns.forEach { (yp, b) ->
+                val sel = filter.yearPeriod == yp
+                b.background = if (sel) focusBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS, true)
+                else focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
+            }
+        }
+        yearBtns.forEach { (yp, b) ->
+            b.setOnClickListener {
+                filter = filter.copy(yearPeriod = yp)
+                refreshYears()
+            }
+        }
+        refreshYears()
+
         // Source scope row
         val scopeCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -322,6 +366,7 @@ object NeIzlesemDialog {
 
         filterBox.addView(formatCard)
         filterBox.addView(catCard)
+        filterBox.addView(yearCard)
         filterBox.addView(imdbCard)
         filterBox.addView(tmdbCard)
         filterBox.addView(scopeCard)

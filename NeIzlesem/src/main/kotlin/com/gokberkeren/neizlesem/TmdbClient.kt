@@ -47,7 +47,8 @@ class TmdbClient {
         format: MediaFormat,
         category: String,
         minImdb: Double,
-        minTmdbPercent: Int
+        minTmdbPercent: Int,
+        yearPeriod: YearPeriod
     ): List<TmdbSuggestion> {
         val key = resolvedApiKey
         val types = when (format) {
@@ -63,14 +64,25 @@ class TmdbClient {
             else -> 0.0
         }
 
+        val isRecentOnly = (yearPeriod.minYear ?: 0) >= 2025
+
         val out = ArrayList<TmdbSuggestion>()
         for (isMovie in types) {
             val endpoint = if (isMovie) "movie" else "tv"
             val genreId = if (isMovie) MOVIE_GENRE_IDS[category] else TV_GENRE_IDS[category]
-            val maxPage = if (genreId != null || minTmdbPercent >= 75 || minImdb >= 7.5) 5 else 10
+            val maxPage = when {
+                isRecentOnly -> 3
+                genreId != null || minTmdbPercent >= 75 || minImdb >= 7.5 || yearPeriod != YearPeriod.ANY -> 5
+                else -> 10
+            }
             val page = Random.nextInt(1, maxPage + 1)
-            val minVotes = if (minTmdbPercent >= 75 || minImdb >= 7.5) 200 else 80
+            val minVotes = when {
+                isRecentOnly -> 25
+                minTmdbPercent >= 75 || minImdb >= 7.5 -> 200
+                else -> 80
+            }
 
+            val dateField = if (isMovie) "primary_release_date" else "first_air_date"
             val sb = StringBuilder("https://api.themoviedb.org/3/discover/$endpoint")
                 .append("?api_key=").append(key)
                 .append("&language=tr-TR")
@@ -85,11 +97,17 @@ class TmdbClient {
             if (genreId != null) {
                 sb.append("&with_genres=").append(genreId)
             }
+            if (yearPeriod.minYear != null) {
+                sb.append("&$dateField.gte=${yearPeriod.minYear}-01-01")
+            }
+            if (yearPeriod.maxYear != null) {
+                sb.append("&$dateField.lte=${yearPeriod.maxYear}-12-31")
+            }
 
-            fetchDiscoverPage(sb.toString(), isMovie, out)
+            fetchDiscoverPage(sb.toString(), isMovie, yearPeriod, out)
             if (out.size < 6 && page > 1) {
                 val page1Url = sb.toString().replace("&page=$page", "&page=1")
-                fetchDiscoverPage(page1Url, isMovie, out)
+                fetchDiscoverPage(page1Url, isMovie, yearPeriod, out)
             }
         }
         return out.shuffled()
@@ -170,7 +188,12 @@ class TmdbClient {
         titlePercentCache.clear()
     }
 
-    private fun fetchDiscoverPage(url: String, isMovie: Boolean, out: MutableList<TmdbSuggestion>) {
+    private fun fetchDiscoverPage(
+        url: String,
+        isMovie: Boolean,
+        yearPeriod: YearPeriod,
+        out: MutableList<TmdbSuggestion>
+    ) {
         try {
             val req = Request.Builder().url(url).get().build()
             http.newCall(req).execute().use { resp ->
@@ -193,6 +216,7 @@ class TmdbClient {
                     } else null
                     val dateStr = if (isMovie) obj.optString("release_date") else obj.optString("first_air_date")
                     val year = dateStr.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+                    if (yearPeriod != YearPeriod.ANY && !yearPeriod.matches(year?.toIntOrNull())) continue
                     val overview = obj.optString("overview", "").trim().takeIf { it.isNotEmpty() }
 
                     out.add(

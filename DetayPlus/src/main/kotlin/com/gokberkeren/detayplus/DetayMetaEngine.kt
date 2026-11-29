@@ -14,13 +14,15 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class RichDetailMeta(
+    val tmdbId: Int,
+    val isSeries: Boolean,
     val imdbScore: Double?,
     val tmdbPercent: Int?,
-    val year: String?,
-    val durationLabel: String?
+    val releaseDateLabel: String?, // e.g. "16 Tem 2010"
+    val durationLabel: String?     // e.g. "2s 18dk" or "5 Sezon"
 ) {
     fun hasAnyData(): Boolean =
-        imdbScore != null || tmdbPercent != null || !year.isNullOrBlank() || !durationLabel.isNullOrBlank()
+        imdbScore != null || tmdbPercent != null || !releaseDateLabel.isNullOrBlank() || !durationLabel.isNullOrBlank()
 }
 
 class DetayMetaEngine {
@@ -32,6 +34,8 @@ class DetayMetaEngine {
         .build()
 
     private val cache = ConcurrentHashMap<String, RichDetailMeta>()
+    // Key: "tmdbId:season" -> Map<episodeNumber, "20 Oca 2008">
+    private val seasonDatesCache = ConcurrentHashMap<String, Map<Int, String>>()
 
     private val tmdbApiKey: String by lazy {
         val fromReflection = try {
@@ -42,6 +46,21 @@ class DetayMetaEngine {
             null
         }
         fromReflection ?: FALLBACK_CS_TMDB_KEY
+    }
+
+    fun formatTurkishDate(isoDate: String?): String? {
+        val raw = isoDate?.trim().orEmpty()
+        if (raw.length < 4) return null
+        val parts = raw.split("-")
+        if (parts.size == 3) {
+            val year = parts[0].toIntOrNull()
+            val month = parts[1].toIntOrNull()
+            val day = parts[2].toIntOrNull()
+            if (year != null && month != null && month in 1..12 && day != null && day in 1..31) {
+                return "$day ${TR_MONTHS[month - 1]} $year"
+            }
+        }
+        return raw.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
     }
 
     fun cleanTitle(rawTitle: String): Pair<String, Int?> {
@@ -60,10 +79,6 @@ class DetayMetaEngine {
         return cleaned to yearInParens
     }
 
-    /**
-     * Generates candidate search queries for dual-language Turkish titles like
-     * "Başlangıç - Inception" or "Başlangıç / Inception".
-     */
     private fun buildSearchQueries(cleaned: String): List<String> {
         val out = LinkedHashSet<String>()
         out.add(cleaned)
@@ -107,6 +122,40 @@ class DetayMetaEngine {
             resolved
         }
 
+    /**
+     * Fetches exact air dates (`"20 Oca 2008"`) for all episodes of a season in ONE HTTP call.
+     */
+    suspend fun fetchSeasonAirDates(tmdbId: Int, seasonNumber: Int): Map<Int, String> =
+        withContext(Dispatchers.IO) {
+            if (tmdbId <= 0 || seasonNumber < 0) return@withContext emptyMap()
+            val key = "$tmdbId:$seasonNumber"
+            seasonDatesCache[key]?.let { return@withContext it }
+
+            val url = "https://api.themoviedb.org/3/tv/$tmdbId/season/$seasonNumber?api_key=$tmdbApiKey&language=tr-TR"
+            val result = HashMap<Int, String>()
+            try {
+                http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val episodes = JSONObject(resp.body?.string().orEmpty()).optJSONArray("episodes")
+                        if (episodes != null) {
+                            for (i in 0 until episodes.length()) {
+                                val epObj = episodes.optJSONObject(i) ?: continue
+                                val epNum = epObj.optInt("episode_number", -1)
+                                val formatted = formatTurkishDate(epObj.optString("air_date", ""))
+                                if (epNum > 0 && !formatted.isNullOrBlank()) {
+                                    result[epNum] = formatted
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+
+            seasonDatesCache[key] = result
+            result
+        }
+
     private fun searchBestTmdbId(title: String, targetYear: Int?, isSeries: Boolean): Int? {
         return try {
             val ep = if (isSeries) "tv" else "movie"
@@ -144,7 +193,7 @@ class DetayMetaEngine {
         val url = "https://api.themoviedb.org/3/$ep/$tmdbId?api_key=$tmdbApiKey&language=tr-TR&append_to_response=external_ids"
 
         var tmdbPercent: Int? = null
-        var yearStr: String? = null
+        var releaseDateLabel: String? = null
         var durationStr: String? = null
         var imdbId: String? = null
 
@@ -159,7 +208,7 @@ class DetayMetaEngine {
                 }
 
                 val rawDate = if (isSeries) obj.optString("first_air_date") else obj.optString("release_date")
-                yearStr = rawDate.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+                releaseDateLabel = formatTurkishDate(rawDate)
 
                 if (isSeries) {
                     val seasons = obj.optInt("number_of_seasons", 0)
@@ -189,9 +238,11 @@ class DetayMetaEngine {
 
         val imdbScore = if (imdbId != null) fetchCinemetaImdb(imdbId!!, isSeries) else null
         return RichDetailMeta(
+            tmdbId = tmdbId,
+            isSeries = isSeries,
             imdbScore = imdbScore,
             tmdbPercent = tmdbPercent,
-            year = yearStr,
+            releaseDateLabel = releaseDateLabel,
             durationLabel = durationStr
         )
     }
@@ -212,10 +263,12 @@ class DetayMetaEngine {
 
     fun clear() {
         cache.clear()
+        seasonDatesCache.clear()
     }
 
     companion object {
         private const val FALLBACK_CS_TMDB_KEY = "e6333b32409e02a4a6eba6fb7ff866bb"
-        private val EMPTY_META = RichDetailMeta(null, null, null, null)
+        private val TR_MONTHS = arrayOf("Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara")
+        private val EMPTY_META = RichDetailMeta(0, false, null, null, null, null)
     }
 }

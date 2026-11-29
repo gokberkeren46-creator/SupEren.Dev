@@ -1,6 +1,9 @@
 package com.gokberkeren.neizlesem
 
 import android.app.AlertDialog
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -36,10 +39,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Two-stage dark modal for 'Ne İzlesem':
- *  Stage 1: Choose Format (Film/Dizi), Category, Min IMDb Score, Source Scope.
- *  Stage 2: 3 side-by-side surprise poster cards; tap/OK opens directly in ResultFragment,
- *           or roll 3 brand-new picks with one click.
+ * Compact dark modal for 'Ne İzlesem' (v8):
+ *  - Auto-scales down on Android TV so all filter rows fit cleanly on screen without vertical overflow.
+ *  - Stage 1: Side-by-side Format & Source Scope, Category grid, single-row Year (`2000+`, `2015+`...),
+ *             Min IMDb Score, and Min TMDB Approval %.
+ *  - Stage 2: 3 side-by-side verified surprise poster cards with `💚 %XX`, `⭐ X.X`, and 2-line Turkish summary.
  */
 object NeIzlesemDialog {
 
@@ -66,11 +70,20 @@ object NeIzlesemDialog {
         var drawJob: Job? = null
         var filter = FilterState()
 
+        val uiMode = activity.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val isTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
         val dm = activity.resources.displayMetrics
         val d = dm.density
         fun dp(v: Int): Int = (v * d).toInt()
 
-        fun cardBg(bg: Int = COLOR_CARD, stroke: Int = COLOR_STROKE, radius: Int = 12): GradientDrawable {
+        val cardGap = if (isTv) dp(4) else dp(6)
+        val cardPadH = if (isTv) dp(8) else dp(10)
+        val cardPadV = if (isTv) dp(5) else dp(7)
+        val chipMinH = if (isTv) dp(26) else dp(31)
+        val chipTextSp = if (isTv) 10f else 11f
+
+        fun cardBg(bg: Int = COLOR_CARD, stroke: Int = COLOR_STROKE, radius: Int = 11): GradientDrawable {
             return GradientDrawable().apply {
                 setColor(bg)
                 cornerRadius = dp(radius).toFloat()
@@ -79,14 +92,15 @@ object NeIzlesemDialog {
         }
 
         fun focusBtn(normalColor: Int, focusedColor: Int, selectedBorder: Boolean = false): StateListDrawable {
+            val r = if (isTv) dp(8).toFloat() else dp(10).toFloat()
             val normal = GradientDrawable().apply {
                 setColor(normalColor)
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = r
                 if (selectedBorder) setStroke(dp(2), Color.WHITE)
             }
             val focused = GradientDrawable().apply {
                 setColor(focusedColor)
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = r
                 setStroke(dp(2), Color.WHITE)
             }
             return StateListDrawable().apply {
@@ -100,12 +114,16 @@ object NeIzlesemDialog {
             return Button(activity).apply {
                 text = label
                 isAllCaps = false
-                textSize = 11f
+                textSize = chipTextSp
                 setTextColor(Color.WHITE)
                 setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(6), dp(5), dp(6), dp(5))
-                minHeight = dp(32)
-                minimumHeight = dp(32)
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(4), dp(3), dp(4), dp(3))
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = chipMinH
+                minimumHeight = chipMinH
                 isFocusable = true
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginStart = dp(2)
@@ -117,46 +135,75 @@ object NeIzlesemDialog {
         fun sectionTitle(textStr: String): TextView {
             return TextView(activity).apply {
                 text = textStr
-                textSize = 10f
+                textSize = if (isTv) 9f else 10f
                 setTextColor(COLOR_TEXT_SECONDARY)
                 setTypeface(typeface, Typeface.BOLD)
-                setPadding(0, dp(4), 0, dp(5))
+                setPadding(dp(2), dp(1), 0, dp(3))
+            }
+        }
+
+        fun makeSectionCard(bottomMarginPx: Int = cardGap): LinearLayout {
+            return LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = cardBg()
+                setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = bottomMarginPx }
             }
         }
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardBg(COLOR_BG, COLOR_STROKE, 16)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = cardBg(COLOR_BG, COLOR_STROKE, 15)
+            val padH = if (isTv) dp(12) else dp(14)
+            val padV = if (isTv) dp(9) else dp(12)
+            setPadding(padH, padV, padH, padV)
         }
 
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, if (isTv) dp(5) else dp(8))
+        }
         val headerTitle = TextView(activity).apply {
             text = "🎲 Ne İzlesem?"
-            textSize = 18f
+            textSize = if (isTv) 15f else 17.5f
             setTextColor(COLOR_TEXT_PRIMARY)
             setTypeface(typeface, Typeface.BOLD)
         }
         val headerSub = TextView(activity).apply {
-            text = "SupEren.Dev • Filtreni seç, 3 sürpriz içerikten birine direkt git"
-            textSize = 10.5f
+            text = "  •  Filtreni seç, 3 sürpriz içerikten birine direkt git"
+            textSize = if (isTv) 9.5f else 10.5f
             setTextColor(COLOR_TEXT_SECONDARY)
-            setPadding(0, 0, 0, dp(8))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
         }
+        headerRow.addView(headerTitle)
+        headerRow.addView(headerSub)
 
         // ---- STAGE 1: FILTERS ----
         val filterBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        // Format row
-        val formatCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
+        // Combined top row: [ TÜR (Film/Dizi) ] + [ KAYNAK HAVUZU ] side by side to save vertical height!
+        val topDualRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
+            ).apply { bottomMargin = cardGap }
+        }
+
+        val formatCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+                marginEnd = dp(4)
+            }
         }
         formatCard.addView(sectionTitle("TÜR"))
         val formatRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
@@ -178,16 +225,40 @@ object NeIzlesemDialog {
         refreshFormat()
         formatCard.addView(formatRow)
 
-        // Category grid (3 rows x 4 cols = 12 categories)
-        val catCard = LinearLayout(activity).apply {
+        val scopeCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
+            setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        scopeCard.addView(sectionTitle("KAYNAK"))
+        val scopeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val scopeBtns = listOf(
+            SourceScope.ALL_SITES to chip("Tüm Siteler"),
+            SourceScope.CURRENT_SITE to chip("Açık Site")
+        )
+        fun refreshScope() {
+            scopeBtns.forEach { (sc, b) ->
+                val sel = filter.scope == sc
+                b.background = if (sel) focusBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS, true)
+                else focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
+            }
+        }
+        scopeBtns.forEach { (sc, b) ->
+            b.setOnClickListener {
+                filter = filter.copy(scope = sc)
+                refreshScope()
+            }
+            scopeRow.addView(b)
+        }
+        refreshScope()
+        scopeCard.addView(scopeRow)
+
+        topDualRow.addView(formatCard)
+        topDualRow.addView(scopeCard)
+
+        // Category grid (3 rows x 4 cols = 12 categories)
+        val catCard = makeSectionCard()
         catCard.addView(sectionTitle("KATEGORİ"))
         val catBtns = mutableListOf<Pair<String, Button>>()
         fun refreshCats() {
@@ -203,7 +274,7 @@ object NeIzlesemDialog {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { if (idx > 0) topMargin = dp(4) }
+                ).apply { if (idx > 0) topMargin = if (isTv) dp(3) else dp(4) }
             }
             rowCats.forEach { cat ->
                 val b = chip(cat)
@@ -218,16 +289,30 @@ object NeIzlesemDialog {
         }
         refreshCats()
 
-        // IMDb row
-        val imdbCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
+        // Single-row Release Year (`Farketmez | 2000+ | 2015+ | 2020+ | 2025+`)
+        val yearCard = makeSectionCard()
+        yearCard.addView(sectionTitle("YAPIM YILI"))
+        val yearRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val yearBtns = YearPeriod.values().map { yp -> yp to chip(yp.label) }
+        fun refreshYears() {
+            yearBtns.forEach { (yp, b) ->
+                val sel = filter.yearPeriod == yp
+                b.background = if (sel) focusBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS, true)
+                else focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
+            }
         }
+        yearBtns.forEach { (yp, b) ->
+            b.setOnClickListener {
+                filter = filter.copy(yearPeriod = yp)
+                refreshYears()
+            }
+            yearRow.addView(b)
+        }
+        refreshYears()
+        yearCard.addView(yearRow)
+
+        // IMDb row
+        val imdbCard = makeSectionCard()
         imdbCard.addView(sectionTitle("MİNİMUM IMDb PUANI"))
         val imdbRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         val imdbBtns = FilterState.IMDB_OPTIONS.map { (lbl, v) -> v to chip(lbl) }
@@ -249,15 +334,7 @@ object NeIzlesemDialog {
         imdbCard.addView(imdbRow)
 
         // TMDB User Approval % row
-        val tmdbCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
-        }
+        val tmdbCard = makeSectionCard(bottomMarginPx = if (isTv) dp(6) else dp(8))
         tmdbCard.addView(sectionTitle("MİNİMUM TMDB BEĞENİ YÜZDESİ"))
         val tmdbRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         val tmdbBtns = FilterState.TMDB_PERCENT_OPTIONS.map { (lbl, pct) -> pct to chip(lbl) }
@@ -278,99 +355,48 @@ object NeIzlesemDialog {
         refreshTmdb()
         tmdbCard.addView(tmdbRow)
 
-        // Year Period row (2x3 grid so full period labels stay wide & readable)
-        val yearCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
+        // Bottom action row inside filter stage: [ 🎲 3 Sürpriz Öneri Getir ] [ Kapat ] side-by-side!
+        val filterActionRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        yearCard.addView(sectionTitle("YAPIM YILI"))
-        val yearBtns = mutableListOf<Pair<YearPeriod, Button>>()
-        YearPeriod.values().toList().chunked(3).forEachIndexed { rIdx, rowPeriods ->
-            val rLayout = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    if (rIdx > 0) topMargin = dp(4)
-                }
-            }
-            rowPeriods.forEach { yp ->
-                val b = chip(yp.label)
-                yearBtns.add(yp to b)
-                rLayout.addView(b)
-            }
-            yearCard.addView(rLayout)
-        }
-        fun refreshYears() {
-            yearBtns.forEach { (yp, b) ->
-                val sel = filter.yearPeriod == yp
-                b.background = if (sel) focusBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS, true)
-                else focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
-            }
-        }
-        yearBtns.forEach { (yp, b) ->
-            b.setOnClickListener {
-                filter = filter.copy(yearPeriod = yp)
-                refreshYears()
-            }
-        }
-        refreshYears()
-
-        // Source scope row
-        val scopeCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        }
-        scopeCard.addView(sectionTitle("KAYNAK HAVUZU"))
-        val scopeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        val scopeBtns = SourceScope.values().map { it to chip(it.label) }
-        fun refreshScope() {
-            scopeBtns.forEach { (sc, b) ->
-                val sel = filter.scope == sc
-                b.background = if (sel) focusBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS, true)
-                else focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
-            }
-        }
-        scopeBtns.forEach { (sc, b) ->
-            b.setOnClickListener {
-                filter = filter.copy(scope = sc)
-                refreshScope()
-            }
-            scopeRow.addView(b)
-        }
-        refreshScope()
-        scopeCard.addView(scopeRow)
-
         val drawBtn = Button(activity).apply {
             text = "🎲 3 Sürpriz Öneri Getir"
             isAllCaps = false
-            textSize = 14f
+            textSize = if (isTv) 12.5f else 13.5f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             background = focusBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS)
-            minHeight = dp(42)
-            minimumHeight = dp(42)
+            val h = if (isTv) dp(34) else dp(40)
+            minHeight = h
+            minimumHeight = h
             isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.8f).apply {
+                marginEnd = dp(6)
+            }
         }
+        val closeFilterBtn = Button(activity).apply {
+            text = "Kapat"
+            isAllCaps = false
+            textSize = if (isTv) 11.5f else 12.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            background = focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
+            val h = if (isTv) dp(34) else dp(40)
+            minHeight = h
+            minimumHeight = h
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f)
+        }
+        filterActionRow.addView(drawBtn)
+        filterActionRow.addView(closeFilterBtn)
 
-        filterBox.addView(formatCard)
+        filterBox.addView(topDualRow)
         filterBox.addView(catCard)
         filterBox.addView(yearCard)
         filterBox.addView(imdbCard)
         filterBox.addView(tmdbCard)
-        filterBox.addView(scopeCard)
-        filterBox.addView(drawBtn)
+        filterBox.addView(filterActionRow)
 
         // ---- STAGE 2: 3 SURPRISE CARDS ----
         val resultBox = LinearLayout(activity).apply {
@@ -381,15 +407,15 @@ object NeIzlesemDialog {
         val loadingBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(28), 0, dp(28))
+            setPadding(0, dp(22), 0, dp(22))
             visibility = View.GONE
         }
         val spinner = ProgressBar(activity)
         val loadingText = TextView(activity).apply {
-            text = "Yüklü sitelerden 3 sürpriz öneri seçiliyor..."
-            textSize = 12f
+            text = "Sürpriz öneriler seçiliyor..."
+            textSize = 11.5f
             setTextColor(COLOR_TEXT_SECONDARY)
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(8), 0, 0)
         }
         loadingBox.addView(spinner)
         loadingBox.addView(loadingText)
@@ -400,15 +426,15 @@ object NeIzlesemDialog {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = if (isTv) dp(7) else dp(10) }
         }
 
         val emptyNotice = TextView(activity).apply {
-            text = "Bu filtreye uygun içerik bulunamadı. IMDb veya kategoriyi esnetip tekrar dene."
-            textSize = 12.5f
+            text = "Bu filtreye uygun içerik bulunamadı. Puan, yıl veya kategoriyi esnetip tekrar dene."
+            textSize = 12f
             setTextColor(COLOR_TEXT_SECONDARY)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(22), dp(12), dp(22))
+            setPadding(dp(12), dp(18), dp(12), dp(18))
             visibility = View.GONE
         }
 
@@ -416,15 +442,16 @@ object NeIzlesemDialog {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
+        val resBtnH = if (isTv) dp(33) else dp(38)
         val rerollBtn = Button(activity).apply {
             text = "🎲 Üçünü Yenile"
             isAllCaps = false
-            textSize = 12.5f
+            textSize = if (isTv) 11.5f else 12.5f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             background = focusBtn(COLOR_PRIMARY, COLOR_PRIMARY_FOCUS)
-            minHeight = dp(38)
-            minimumHeight = dp(38)
+            minHeight = resBtnH
+            minimumHeight = resBtnH
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
                 marginEnd = dp(5)
@@ -433,12 +460,12 @@ object NeIzlesemDialog {
         val backToFilterBtn = Button(activity).apply {
             text = "⚙️ Filtreler"
             isAllCaps = false
-            textSize = 12.5f
+            textSize = if (isTv) 11.5f else 12.5f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             background = focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
-            minHeight = dp(38)
-            minimumHeight = dp(38)
+            minHeight = resBtnH
+            minimumHeight = resBtnH
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(5)
@@ -447,12 +474,12 @@ object NeIzlesemDialog {
         val closeResultBtn = Button(activity).apply {
             text = "Kapat"
             isAllCaps = false
-            textSize = 12.5f
+            textSize = if (isTv) 11.5f else 12.5f
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             background = focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
-            minHeight = dp(38)
-            minimumHeight = dp(38)
+            minHeight = resBtnH
+            minimumHeight = resBtnH
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
         }
@@ -465,25 +492,7 @@ object NeIzlesemDialog {
         resultBox.addView(emptyNotice)
         resultBox.addView(resultActions)
 
-        val closeFilterBtn = Button(activity).apply {
-            text = "Kapat"
-            isAllCaps = false
-            textSize = 12.5f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, Typeface.BOLD)
-            background = focusBtn(COLOR_MUTED, COLOR_MUTED_FOCUS)
-            minHeight = dp(34)
-            minimumHeight = dp(34)
-            isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-        }
-        filterBox.addView(closeFilterBtn)
-
-        root.addView(headerTitle)
-        root.addView(headerSub)
+        root.addView(headerRow)
         root.addView(filterBox)
         root.addView(resultBox)
 
@@ -521,12 +530,12 @@ object NeIzlesemDialog {
                 picks.forEach { pick ->
                     val cardNormal = GradientDrawable().apply {
                         setColor(COLOR_CARD)
-                        cornerRadius = dp(12).toFloat()
+                        cornerRadius = dp(11).toFloat()
                         setStroke(dp(1), COLOR_STROKE)
                     }
                     val cardFocused = GradientDrawable().apply {
                         setColor(0xFF25304A.toInt())
-                        cornerRadius = dp(12).toFloat()
+                        cornerRadius = dp(11).toFloat()
                         setStroke(dp(2), Color.WHITE)
                     }
 
@@ -534,26 +543,26 @@ object NeIzlesemDialog {
                         orientation = LinearLayout.VERTICAL
                         isClickable = true
                         isFocusable = true
-                        setPadding(dp(6), dp(6), dp(6), dp(8))
+                        setPadding(dp(5), dp(5), dp(5), dp(7))
                         background = StateListDrawable().apply {
                             addState(intArrayOf(android.R.attr.state_focused), cardFocused)
                             addState(intArrayOf(android.R.attr.state_pressed), cardFocused)
                             addState(intArrayOf(), cardNormal)
                         }
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginStart = dp(4)
-                            marginEnd = dp(4)
+                            marginStart = dp(3)
+                            marginEnd = dp(3)
                         }
                     }
 
                     val posterHolder = FrameLayout(activity).apply {
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
-                            dp(175)
+                            if (isTv) dp(142) else dp(170)
                         )
                         background = GradientDrawable().apply {
                             setColor(0xFF0E1320.toInt())
-                            cornerRadius = dp(9).toFloat()
+                            cornerRadius = dp(8).toFloat()
                         }
                     }
 
@@ -570,13 +579,13 @@ object NeIzlesemDialog {
                     if (pick.tmdbPercent != null) {
                         val tmdbBadge = TextView(activity).apply {
                             text = "💚 %${pick.tmdbPercent}"
-                            textSize = 9.5f
+                            textSize = if (isTv) 9f else 9.5f
                             setTextColor(Color.WHITE)
                             setTypeface(typeface, Typeface.BOLD)
-                            setPadding(dp(5), dp(2), dp(5), dp(2))
+                            setPadding(dp(4), dp(2), dp(4), dp(2))
                             background = GradientDrawable().apply {
                                 setColor(0xDD064E3B.toInt())
-                                cornerRadius = dp(6).toFloat()
+                                cornerRadius = dp(5).toFloat()
                                 setStroke(dp(1), 0xFF34D399.toInt())
                             }
                         }
@@ -587,8 +596,8 @@ object NeIzlesemDialog {
                                 FrameLayout.LayoutParams.WRAP_CONTENT,
                                 Gravity.TOP or Gravity.START
                             ).apply {
-                                topMargin = dp(5)
-                                marginStart = dp(5)
+                                topMargin = dp(4)
+                                marginStart = dp(4)
                             }
                         )
                     }
@@ -597,13 +606,13 @@ object NeIzlesemDialog {
                     if (pick.score != null) {
                         val scoreBadge = TextView(activity).apply {
                             text = String.format(Locale.US, "⭐ %.1f", pick.score)
-                            textSize = 10f
+                            textSize = if (isTv) 9f else 9.5f
                             setTextColor(Color.WHITE)
                             setTypeface(typeface, Typeface.BOLD)
-                            setPadding(dp(5), dp(2), dp(5), dp(2))
+                            setPadding(dp(4), dp(2), dp(4), dp(2))
                             background = GradientDrawable().apply {
                                 setColor(0xCC121622.toInt())
-                                cornerRadius = dp(6).toFloat()
+                                cornerRadius = dp(5).toFloat()
                                 setStroke(dp(1), COLOR_GOLD)
                             }
                         }
@@ -614,20 +623,20 @@ object NeIzlesemDialog {
                                 FrameLayout.LayoutParams.WRAP_CONTENT,
                                 Gravity.TOP or Gravity.END
                             ).apply {
-                                topMargin = dp(5)
-                                marginEnd = dp(5)
+                                topMargin = dp(4)
+                                marginEnd = dp(4)
                             }
                         )
                     }
 
                     val nameView = TextView(activity).apply {
                         text = pick.displayTitle ?: pick.response.name
-                        textSize = 12f
+                        textSize = if (isTv) 11f else 12f
                         setTextColor(COLOR_TEXT_PRIMARY)
                         setTypeface(typeface, Typeface.BOLD)
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
-                        setPadding(dp(2), dp(6), dp(2), dp(2))
+                        setPadding(dp(2), dp(5), dp(2), dp(1))
                     }
 
                     val typeLabel = when (pick.response.type) {
@@ -636,7 +645,7 @@ object NeIzlesemDialog {
                     }
                     val metaView = TextView(activity).apply {
                         text = "$typeLabel • ${pick.apiName}"
-                        textSize = 10f
+                        textSize = if (isTv) 9.5f else 10f
                         setTextColor(COLOR_TEXT_SECONDARY)
                         setSingleLine(true)
                         ellipsize = TextUtils.TruncateAt.END
@@ -650,11 +659,11 @@ object NeIzlesemDialog {
                     if (!pick.overview.isNullOrBlank()) {
                         val overviewView = TextView(activity).apply {
                             text = pick.overview
-                            textSize = 9.8f
+                            textSize = if (isTv) 9f else 9.8f
                             setTextColor(0xFFCBD5E1.toInt())
                             maxLines = 2
                             ellipsize = TextUtils.TruncateAt.END
-                            setPadding(dp(2), dp(4), dp(2), 0)
+                            setPadding(dp(2), dp(3), dp(2), 0)
                         }
                         card.addView(overviewView)
                     }
@@ -694,12 +703,16 @@ object NeIzlesemDialog {
         closeResultBtn.setOnClickListener { dialog.dismiss() }
 
         dialog.show()
-        val targetWidth = min(dp(560), (dm.widthPixels * 0.90f).toInt())
+        val targetWidth = if (isTv) {
+            min(dp(485), (dm.widthPixels * 0.74f).toInt())
+        } else {
+            min(dp(560), (dm.widthPixels * 0.90f).toInt())
+        }
         dialog.window?.setLayout(targetWidth, WindowManager.LayoutParams.WRAP_CONTENT)
         drawBtn.requestFocus()
     }
 
-    private fun readCurrentHomeApi(context: android.content.Context): String? {
+    private fun readCurrentHomeApi(context: Context): String? {
         return try {
             val sp = with(com.lagradost.cloudstream3.utils.DataStore) { context.getSharedPrefs() }
             sp.all.entries.firstOrNull { it.key.endsWith("home_api_used") && it.value is String }

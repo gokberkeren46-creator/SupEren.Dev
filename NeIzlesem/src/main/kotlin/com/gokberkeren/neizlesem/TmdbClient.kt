@@ -65,6 +65,12 @@ class TmdbClient {
         }
 
         val isRecentOnly = (yearPeriod.minYear ?: 0) >= 2025
+        val allowJapanese = category == "Animasyon"
+        val allowedLangs = if (allowJapanese) {
+            "en|tr|ja|fr|es|de|it"
+        } else {
+            "en|tr|es|fr|de|it|pt|da|sv|no|nl|pl"
+        }
 
         val out = ArrayList<TmdbSuggestion>()
         for (isMovie in types) {
@@ -88,6 +94,7 @@ class TmdbClient {
                 .append("&language=tr-TR")
                 .append("&sort_by=popularity.desc")
                 .append("&include_adult=false")
+                .append("&with_original_language=").append(allowedLangs)
                 .append("&vote_count.gte=").append(minVotes)
                 .append("&page=").append(page)
 
@@ -104,10 +111,10 @@ class TmdbClient {
                 sb.append("&$dateField.lte=${yearPeriod.maxYear}-12-31")
             }
 
-            fetchDiscoverPage(sb.toString(), isMovie, yearPeriod, out)
+            fetchDiscoverPage(sb.toString(), isMovie, yearPeriod, allowJapanese, out)
             if (out.size < 6 && page > 1) {
                 val page1Url = sb.toString().replace("&page=$page", "&page=1")
-                fetchDiscoverPage(page1Url, isMovie, yearPeriod, out)
+                fetchDiscoverPage(page1Url, isMovie, yearPeriod, allowJapanese, out)
             }
         }
         return out.shuffled()
@@ -192,6 +199,7 @@ class TmdbClient {
         url: String,
         isMovie: Boolean,
         yearPeriod: YearPeriod,
+        allowJapanese: Boolean,
         out: MutableList<TmdbSuggestion>
     ) {
         try {
@@ -204,6 +212,23 @@ class TmdbClient {
                     val obj = arr.optJSONObject(i) ?: continue
                     val id = obj.optInt("id", 0)
                     if (id <= 0) continue
+
+                    val origLang = obj.optString("original_language", "").lowercase()
+                    if (origLang in BLOCKED_LANGS || (!allowJapanese && origLang == "ja")) continue
+
+                    val countries = obj.optJSONArray("origin_country")
+                    if (countries != null) {
+                        var blockedCountry = false
+                        for (cIdx in 0 until countries.length()) {
+                            val cc = countries.optString(cIdx, "").uppercase()
+                            if (cc in BLOCKED_COUNTRIES || (!allowJapanese && cc == "JP")) {
+                                blockedCountry = true
+                                break
+                            }
+                        }
+                        if (blockedCountry) continue
+                    }
+
                     val trTitle = if (isMovie) obj.optString("title") else obj.optString("name")
                     val origTitle = if (isMovie) obj.optString("original_title") else obj.optString("original_name")
                     val primary = trTitle.trim().ifEmpty { origTitle.trim() }
@@ -239,6 +264,9 @@ class TmdbClient {
 
     companion object {
         private const val FALLBACK_CS_TMDB_KEY = "e6333b32409e02a4a6eba6fb7ff866bb"
+
+        private val BLOCKED_LANGS = setOf("ko", "zh", "cn", "th", "hi", "ta", "te", "ml", "kn", "tl", "id", "vi", "ms")
+        private val BLOCKED_COUNTRIES = setOf("KR", "CN", "TW", "HK", "TH", "IN", "PH", "ID", "VN", "MY", "PK")
 
         private val MOVIE_GENRE_IDS = mapOf(
             "Aksiyon" to 28,

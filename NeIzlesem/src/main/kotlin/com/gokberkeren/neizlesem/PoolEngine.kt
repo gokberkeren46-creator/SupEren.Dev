@@ -30,10 +30,10 @@ enum class SourceScope(val label: String) {
 
 enum class YearPeriod(val label: String, val minYear: Int?, val maxYear: Int?) {
     ANY("Farketmez", null, null),
-    Y2000_PLUS("2000 ve Sonrası", 2000, null),
-    Y2015_PLUS("2015 ve Sonrası", 2015, null),
-    Y2020_PLUS("2020 ve Sonrası", 2020, null),
-    Y2025_PLUS("2025 ve Sonrası", 2025, null);
+    Y2000_PLUS("2000+", 2000, null),
+    Y2015_PLUS("2015+", 2015, null),
+    Y2020_PLUS("2020+", 2020, null),
+    Y2025_PLUS("2025+", 2025, null);
 
     fun matches(year: Int?): Boolean {
         if (this == ANY) return true
@@ -291,7 +291,11 @@ class PoolEngine {
         val pool = loadPool(filter.scope, currentApiName)
         if (pool.isEmpty()) return emptyList()
 
-        val byFormat = pool.filter { matchesFormat(it.response.type, filter.format) }
+        val allowAnime = filter.category == "Animasyon"
+        val byFormat = pool.filter {
+            matchesFormat(it.response.type, filter.format) &&
+                !isExcludedAsianContent(it, allowAnime)
+        }
         if (byFormat.isEmpty()) return emptyList()
 
         val byCategory = if (filter.category == FilterState.CATEGORY_ANY) {
@@ -519,7 +523,27 @@ class PoolEngine {
     }
 
     private fun isLiveOrInvalidType(type: TvType?): Boolean {
-        return type == TvType.Live || type == TvType.NSFW
+        return type == TvType.Live || type == TvType.NSFW || type == TvType.AsianDrama
+    }
+
+    private fun isExcludedAsianContent(cand: PickCandidate, allowAnime: Boolean): Boolean {
+        val t = cand.response.type
+        if (t == TvType.AsianDrama) return true
+        if (!allowAnime && (t == TvType.Anime || t == TvType.AnimeMovie)) return true
+        val combined = "${cand.response.name} ${cand.sectionTitle} ${cand.tags.joinToString(" ")}".lowercase(Locale.ROOT)
+        if (combined.contains("kore ") || combined.contains("k-drama") || combined.contains("kdrama") ||
+            combined.contains("asya dizi") || combined.contains("hint film") || combined.contains("bollywood")
+        ) {
+            return true
+        }
+        // Reject Hangul / CJK / Thai / Devanagari scripts in title
+        return cand.response.name.any { ch ->
+            val block = Character.UnicodeBlock.of(ch)
+            block == Character.UnicodeBlock.HANGUL_SYLLABLES ||
+                block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+                block == Character.UnicodeBlock.THAI ||
+                block == Character.UnicodeBlock.DEVANAGARI
+        }
     }
 
     private fun matchesFormat(type: TvType?, format: MediaFormat): Boolean {

@@ -30,10 +30,9 @@ enum class SourceScope(val label: String) {
 
 enum class YearPeriod(val label: String, val minYear: Int?, val maxYear: Int?) {
     ANY("Farketmez", null, null),
-    PRE_2000("2000 Öncesi", null, 1999),
-    Y2000_2014("2000 – 2014", 2000, 2014),
-    Y2015_2019("2015 – 2019", 2015, 2019),
-    Y2020_2024("2020 – 2024", 2020, 2024),
+    Y2000_PLUS("2000 ve Sonrası", 2000, null),
+    Y2015_PLUS("2015 ve Sonrası", 2015, null),
+    Y2020_PLUS("2020 ve Sonrası", 2020, null),
     Y2025_PLUS("2025 ve Sonrası", 2025, null);
 
     fun matches(year: Int?): Boolean {

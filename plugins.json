@@ -100,6 +100,26 @@
         "name": "Gosterge"
     },
     {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_hizlikaynak.png",
+        "fileHash": "sha256-ea0293ccb05b2913479d1a660c616d8de17375c1e4619515f4241701236c2c29",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 14872,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 1,
+        "internalName": "HizliKaynak",
+        "description": "H\u0131zl\u0131 Kaynak (Sadece TV) - Kumandada A\u015fa\u011f\u0131/Yukar\u0131 tu\u015flar\u0131na uzun basarak men\u00fcye girmeden an\u0131nda s\u0131radaki veya \u00f6nceki video kayna\u011f\u0131na ge\u00e7er. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/HizliKaynak.cs3",
+        "name": "HizliKaynak"
+    },
+    {
         "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_gunluk.png",
         "fileHash": "sha256-588f1c5d5212f1d2673db41adbad4e09e3b0e5ab55ed7c094a54960029c623e9",
         "apiVersion": 1,

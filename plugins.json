@@ -1,0 +1,223 @@
+[
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_birlikte.png",
+        "fileHash": "sha256-7032d69a37ab8531971e6bacdcbb401c41f5fdd02efb1946b1df61775cdde538",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 84861,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 20,
+        "internalName": "BirlikteIzleyelim",
+        "description": "Birlikte\u0130zleyelim - Sevdiklerinizle senkronize izleyin. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/BirlikteIzleyelim.cs3",
+        "name": "BirlikteIzleyelim"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_detayplus.png",
+        "fileHash": "sha256-1b90b2e4845f9444a9e1218ebacbaa11434c3a8270f4063deca465cf736e0b54",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 41753,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 6,
+        "internalName": "DetayPlus",
+        "description": "DetayPlus - Film ve dizi detay sayfas\u0131nda ba\u015fl\u0131\u011f\u0131n hemen alt\u0131na ger\u00e7ek IMDb puan\u0131, TMDB be\u011feni y\u00fczdesi, yap\u0131m y\u0131l\u0131 ve s\u00fcre/sezon rozetlerini ekler. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/DetayPlus.cs3",
+        "name": "DetayPlus"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_fragman.png",
+        "fileHash": "sha256-13e69820261e1a8f8b494a6cb924f1b316683403794d345e242c10a79a18cbc2",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 28425,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 5,
+        "internalName": "FragmanIzle",
+        "description": "FragmanIzle - Film ve dizi detay sayfas\u0131nda 'Oynat' butonunun yan\u0131na/alt\u0131na '\ud83c\udfac Fragman' butonu ekler (T\u00fcrk\u00e7e fragman \u00f6ncelikli, uygulama i\u00e7i pencere veya YouTube/SmartTube deste\u011fi). Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/FragmanIzle.cs3",
+        "name": "FragmanIzle"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_gosterge.png",
+        "fileHash": "sha256-a385cca714571e9035db5d81ff3b6b60a43c2e8db001b0ec9664ad8d5d548742",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 20861,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 8,
+        "internalName": "Gosterge",
+        "description": "G\u00f6sterge - Sol altta h\u0131za g\u00f6re ger\u00e7ek kalan s\u00fcre, sa\u011f altta biti\u015f saati. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/Gosterge.cs3",
+        "name": "Gosterge"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_hesapren.png",
+        "fileHash": "sha256-876e0e24068eb9a8bf46261f0f3a398e200c5e23ea65154b925915f2dfda13f3",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 68649,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 11,
+        "internalName": "HesapRen",
+        "description": "Hesap.Ren - CloudStream hesab\u0131n\u0131z: cihaz\u0131n\u0131zdaki t\u00fcm depolar\u0131, aktif t\u00fcm eklentileri ve SupEren ayarlar\u0131n\u0131 buluta yedekler; s\u0131f\u0131rlanm\u0131\u015f veya yeni bir TV/Tablette giri\u015f yapt\u0131\u011f\u0131n\u0131zda hepsini tek tu\u015fla indirip kurar. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/HesapRen.cs3",
+        "name": "Hesap.Ren"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_gunluk.png",
+        "fileHash": "sha256-9800cd7e0807d3a7786aee239b20cca860a2c81dc33e684b6a37694d727284ae",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 48169,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 4,
+        "internalName": "IzlemeGunlugu",
+        "description": "\u0130zleme G\u00fcnl\u00fc\u011f\u00fc - Hangi g\u00fcn neyi ka\u00e7 dakika izledi\u011finizi otomatik kaydeder, t\u00fcm cihazlar\u0131n\u0131zla (TV & Tablet) bulutta senkronize eder ve SupEren alt men\u00fcs\u00fcne entegre olur. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/IzlemeGunlugu.cs3",
+        "name": "IzlemeGunlugu"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_kendisunucum.png",
+        "fileHash": "sha256-d5d1ee6f988468ba0f964edc7eb9170a91e4a8ab238cf785f9569c57aee13f92",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 95442,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "Movie",
+            "TvSeries"
+        ],
+        "version": 11,
+        "internalName": "KendiSunucum",
+        "description": "Depo.Ren - Google Drive (k\u0131sa kod veya link) ya da kendi WebDAV / HTTP / NAS / PC sunucunuzdaki klas\u00f6rl\u00fc ar\u015fivi (klas\u00f6r ad\u0131ndan otomatik TMDB poster/\u00f6zet okuma, .geo \u00f6zel uzant\u0131l\u0131 videolar\u0131 do\u011frudan oynatma ve yan .srt/.vtt altyaz\u0131 deste\u011fiyle) CloudStream i\u00e7inde izlemenizi sa\u011flar. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/KendiSunucum.cs3",
+        "name": "Depo.Ren"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_maraton.png",
+        "fileHash": "sha256-f9dc7f2a7a39acdf1456e3dc5c323aca20ba68b206fc61faf0d9ab4919c8cbbb",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 50235,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 5,
+        "internalName": "Maraton",
+        "description": "Maraton - Dizi detay sayfas\u0131nda kalan b\u00f6l\u00fcm say\u0131s\u0131n\u0131, toplam s\u00fcreyi, izleme h\u0131z\u0131na g\u00f6re ger\u00e7ek s\u00fcreyi, g\u00fcnl\u00fck hedefe g\u00f6re biti\u015f tarihini ve '\u015fimdi ba\u015flasam saat ka\u00e7ta biter?' hesab\u0131n\u0131 g\u00f6sterir. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/Maraton.cs3",
+        "name": "Maraton"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_neizlesem.png",
+        "fileHash": "sha256-8651efaac660a12407302c983b9d915592cf345d0b0d4c5b3ffe0b4deb74f5d4",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 72002,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 10,
+        "internalName": "NeIzlesem",
+        "description": "Ne \u0130zlesem - Kategori ve IMDb puan\u0131na g\u00f6re y\u00fckl\u00fc sitelerinizden 3 s\u00fcrpriz film/dizi \u00f6nerir, se\u00e7ti\u011finizi direkt a\u00e7ar (Tam uyum i\u00e7in SupEren v2.0 temas\u0131n\u0131 etkinle\u015ftirin). Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/NeIzlesem.cs3",
+        "name": "Ne İzlesem"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_senkron.png",
+        "fileHash": "sha256-43215cf728fc201564b270c4fa619c2d89e460ee71269d2e42dc43f6260f7112",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 41168,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 9,
+        "internalName": "Senkron",
+        "description": "Senkron - Kald\u0131\u011f\u0131n yerden izlemeyi cihazlar aras\u0131nda otomatik e\u015fitler. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/Senkron.cs3",
+        "name": "Senkron"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_tema.png",
+        "fileHash": "sha256-dd24e9c5b92ac657bde6c6906e096193ebed6848085c8c14a610c00fe27151af",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 50733,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 13,
+        "internalName": "SupErenTema",
+        "description": "SupEren v2.0 - Tablet ve TV uyumlu Y\u00fczen Alt Men\u00fc (boyut/koyuluk ayarl\u0131, TV'de en solda \u25c0 veya Geri ile a\u00e7\u0131l\u0131r) ve 12 Vurgu Rengi. Eklentiler kendime \u00f6zeldir, kullanmak isterseniz \u00fccreti mukabilinde yard\u0131mc\u0131 olabilirim. Ula\u015fmak i\u00e7in telegramdan @adrenok kullan\u0131c\u0131 ad\u0131mla bana ula\u015fabilirsiniz.",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/SupErenTema.cs3",
+        "name": "SupEren v2.0"
+    }
+]

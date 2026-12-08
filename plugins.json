@@ -1,0 +1,223 @@
+[
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_birlikte.png",
+        "fileHash": "sha256-f43178cf6fc0a9bb31e63e77ac4116142b7a6bbf1b7443f29e3530044cf9851e",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 79438,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 12,
+        "internalName": "BirlikteIzleyelim",
+        "description": "Birlikte\u0130zleyelim - Sevdiklerinizle senkronize izleyin. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/BirlikteIzleyelim.cs3",
+        "name": "BirlikteIzleyelim"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_bitrate.png",
+        "fileHash": "sha256-9cbc6634c694ee2525b9e55c670516bdb2e7eda06ce63d440137bece8dc54051",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 24563,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 3,
+        "internalName": "BitrateGoster",
+        "description": "BitrateGoster - Oynat\u0131c\u0131 men\u00fcs\u00fc a\u00e7\u0131ld\u0131\u011f\u0131nda sol \u00fcst k\u00f6\u015fede videonun bitrate de\u011ferini g\u00f6sterir. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/BitrateGoster.cs3",
+        "name": "BitrateGoster"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_detayplus.png",
+        "fileHash": "sha256-de1e39116488bda0f158aee30b9d65a4ffc751afefd2d80e4b078c9793060c6d",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 41378,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 4,
+        "internalName": "DetayPlus",
+        "description": "DetayPlus - Film ve dizi detay sayfas\u0131nda ba\u015fl\u0131\u011f\u0131n hemen alt\u0131na ger\u00e7ek IMDb puan\u0131, TMDB be\u011feni y\u00fczdesi, yap\u0131m y\u0131l\u0131 ve s\u00fcre/sezon rozetlerini ekler. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/DetayPlus.cs3",
+        "name": "DetayPlus"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_fragman.png",
+        "fileHash": "sha256-be92a95a8dbd8774d1c1d28e14d1d7e9af65a9f17a2aa0d9b7b33c9023da6638",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 28085,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 4,
+        "internalName": "FragmanIzle",
+        "description": "FragmanIzle - Film ve dizi detay sayfas\u0131nda 'Oynat' butonunun yan\u0131na/alt\u0131na '\ud83c\udfac Fragman' butonu ekler (T\u00fcrk\u00e7e fragman \u00f6ncelikli, uygulama i\u00e7i pencere veya YouTube/SmartTube deste\u011fi). Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/FragmanIzle.cs3",
+        "name": "FragmanIzle"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_gosterge.png",
+        "fileHash": "sha256-38993ab7ef1e588fd3bc234e826404f88cd681d750122f13aa2460447433a75f",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 20389,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 7,
+        "internalName": "Gosterge",
+        "description": "G\u00f6sterge - Sol altta h\u0131za g\u00f6re ger\u00e7ek kalan s\u00fcre, sa\u011f altta biti\u015f saati. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/Gosterge.cs3",
+        "name": "Gosterge"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_gunluk.png",
+        "fileHash": "sha256-81701fa511a190e5a615132943a439bac10af666ae22ea71255e76bca150d6ed",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 47904,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 3,
+        "internalName": "IzlemeGunlugu",
+        "description": "\u0130zleme G\u00fcnl\u00fc\u011f\u00fc - Hangi g\u00fcn neyi ka\u00e7 dakika izledi\u011finizi otomatik kaydeder, t\u00fcm cihazlar\u0131n\u0131zla (TV & Tablet) bulutta senkronize eder ve SupEren alt men\u00fcs\u00fcne entegre olur. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/IzlemeGunlugu.cs3",
+        "name": "IzlemeGunlugu"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_kendisunucum.png",
+        "fileHash": "sha256-ed3787cfd68dcfbb10695d78e5de6b4f934fa159d7bad3be569df64ea66c29fd",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 73902,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "Movie",
+            "TvSeries"
+        ],
+        "version": 4,
+        "internalName": "KendiSunucum",
+        "description": "Depo.Ren - Google Drive (k\u0131sa kod veya link) ya da kendi WebDAV / HTTP / NAS / PC sunucunuzdaki klas\u00f6rl\u00fc ar\u015fivi (klas\u00f6r ad\u0131ndan otomatik TMDB poster/\u00f6zet okuma, .geo \u00f6zel uzant\u0131l\u0131 videolar\u0131 do\u011frudan oynatma ve yan .srt/.vtt altyaz\u0131 deste\u011fiyle) CloudStream i\u00e7inde izlemenizi sa\u011flar. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/KendiSunucum.cs3",
+        "name": "Depo.Ren"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_maraton.png",
+        "fileHash": "sha256-de512c819f45c3138653f39e1233cc3b2b7560d2954b3e368843fa4e5e51fdb5",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 49764,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 2,
+        "internalName": "Maraton",
+        "description": "Maraton - Dizi detay sayfas\u0131nda kalan b\u00f6l\u00fcm say\u0131s\u0131n\u0131, toplam s\u00fcreyi, izleme h\u0131z\u0131na g\u00f6re ger\u00e7ek s\u00fcreyi, g\u00fcnl\u00fck hedefe g\u00f6re biti\u015f tarihini ve '\u015fimdi ba\u015flasam saat ka\u00e7ta biter?' hesab\u0131n\u0131 g\u00f6sterir. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/Maraton.cs3",
+        "name": "Maraton"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_neizlesem.png",
+        "fileHash": "sha256-c5975d878f39c30e001afcdf60bfd252a3d0a1d82e5e74cf806c58a094f684db",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 70371,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 8,
+        "internalName": "NeIzlesem",
+        "description": "Ne \u0130zlesem - Kategori ve IMDb puan\u0131na g\u00f6re y\u00fckl\u00fc sitelerinizden 3 s\u00fcrpriz film/dizi \u00f6nerir, se\u00e7ti\u011finizi direkt a\u00e7ar (Tam uyum i\u00e7in SupEren v2.0 temas\u0131n\u0131 etkinle\u015ftirin). Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/NeIzlesem.cs3",
+        "name": "Ne İzlesem"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_senkron.png",
+        "fileHash": "sha256-17d88401f3ec0a452d9bbf821671749ea05c083ee3f740be0553d748b34fbca3",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 37345,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 7,
+        "internalName": "Senkron",
+        "description": "Senkron - Kald\u0131\u011f\u0131n yerden izlemeyi cihazlar aras\u0131nda otomatik e\u015fitler. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/Senkron.cs3",
+        "name": "Senkron"
+    },
+    {
+        "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon_tema.png",
+        "fileHash": "sha256-46fbf06739e2671b077f8a293ba49d28a480b251386796a152ddd8b9c695441d",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/gokberkeren46-creator/SupEren.Dev",
+        "fileSize": 47737,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "gokberkeren46-creator"
+        ],
+        "tvTypes": [
+            "All"
+        ],
+        "version": 11,
+        "internalName": "SupErenTema",
+        "description": "SupEren v2.0 - Tablet ve TV uyumlu Y\u00fczen Alt Men\u00fc (boyut/koyuluk ayarl\u0131, TV'de en solda \u25c0 veya Geri ile a\u00e7\u0131l\u0131r) ve 12 Vurgu Rengi. Kaynak kodlar \u00fccretsiz olarak payla\u015f\u0131lm\u0131\u015ft\u0131r, \u00f6zel destek isterseniz \u00fccretli verilecektir. insta=gokberkerenn. \u00dccretsiz dan\u0131\u015fmanl\u0131k i\u00e7in l\u00fctfen rahats\u0131z etmeyin \u203c\ufe0f",
+        "url": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/SupErenTema.cs3",
+        "name": "SupEren v2.0"
+    }
+]

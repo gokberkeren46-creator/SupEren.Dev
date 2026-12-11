@@ -104,10 +104,48 @@ class MediaCatalogScanner(
     private var cachedAtMs: Long = 0L
     private var cachedConfigSig: String = ""
 
+    @Volatile
+    private var lastBridgeToken: String = ""
+    @Volatile
+    private var lastBridgeTokenAtMs: Long = 0L
+
     fun invalidateCache() {
         cachedItems = emptyList()
         cachedAtMs = 0L
         cachedConfigSig = ""
+        lastBridgeToken = ""
+        lastBridgeTokenAtMs = 0L
+    }
+
+    /**
+     * Returns a valid Drive OAuth Bearer token for Apps Script bridge streams,
+     * automatically refreshing via fast `mode=token` when older than 40 minutes.
+     */
+    suspend fun getFreshBridgeToken(): String? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = lastBridgeToken
+        if (cached.isNotEmpty() && (now - lastBridgeTokenAtMs) < TOKEN_REFRESH_TTL_MS) {
+            return@withContext cached
+        }
+        if (prefs.effectiveMode() != ServerMode.JSON) return@withContext cached.ifEmpty { null }
+        val baseUrl = prefs.resolvedServerUrl().trim()
+        if (!baseUrl.startsWith("http")) return@withContext cached.ifEmpty { null }
+
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        val tokenUrl = "${baseUrl}${sep}mode=token"
+        val body = httpGet(tokenUrl, buildAuthHeadersMap()) ?: return@withContext cached.ifEmpty { null }
+        val fresh = try {
+            JSONObject(body).optString("accessToken", "").trim()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (fresh.isNotEmpty()) {
+            lastBridgeToken = fresh
+            lastBridgeTokenAtMs = System.currentTimeMillis()
+            fresh
+        } else {
+            cached.ifEmpty { null }
+        }
     }
 
     private fun isVideoFile(name: String, allowedVideoExts: Set<String>): Boolean {
@@ -274,6 +312,10 @@ class MediaCatalogScanner(
             val bridgeFiles = obj.optJSONArray("files")
             if (bridgeFiles != null) {
                 val bearer = obj.optString("accessToken", "").trim()
+                if (bearer.isNotEmpty()) {
+                    lastBridgeToken = bearer
+                    lastBridgeTokenAtMs = System.currentTimeMillis()
+                }
                 val fileHeaders = if (bearer.isNotEmpty()) mapOf("Authorization" to "Bearer $bearer") else emptyMap()
                 val rawList = ArrayList<RawDiscoveredFile>()
                 for (i in 0 until bridgeFiles.length()) {
@@ -599,26 +641,20 @@ class MediaCatalogScanner(
                         SeriesEpisodeEntry(
                             season = seasonNum,
                             episode = epNum,
-                            title = "$epNum. Bölüm",
+                            title = "",
                             media = item.mediaFile
                         )
                     )
                 }
 
                 val finalEpisodes = epEntries.sortedWith(compareBy({ it.season }, { it.episode }))
-                val multiSeason = finalEpisodes.map { it.season }.distinct().size > 1
-                val labeledEpisodes = if (multiSeason) {
-                    finalEpisodes.map { it.copy(title = "Sezon ${it.season} • ${it.episode}. Bölüm") }
-                } else {
-                    finalEpisodes
-                }
 
                 seriesResult.add(
                     PersonalCatalogItem.Series(
                         id = "folder_series_${bIdx}_${entry.key.hashCode()}",
                         cleanTitle = cleanFolderTitle,
                         yearHint = folderYear,
-                        episodes = labeledEpisodes
+                        episodes = finalEpisodes
                     )
                 )
             } else {
@@ -652,7 +688,7 @@ class MediaCatalogScanner(
                     seriesTitle to SeriesEpisodeEntry(
                         season = seasonNum ?: 1,
                         episode = epNum,
-                        title = "$epNum. Bölüm",
+                        title = "",
                         media = item.mediaFile
                     )
                 )
@@ -874,6 +910,7 @@ class MediaCatalogScanner(
 
     companion object {
         private const val CACHE_TTL_MS = 5 * 60_000L
+        private const val TOKEN_REFRESH_TTL_MS = 40 * 60_000L
         private val SUB_EXTS = setOf("srt", "vtt", "ass", "ssa")
         private val MOVIE_WRAPPER_FOLDERS = setOf("filmler", "film", "movies", "movie")
         private val SERIES_WRAPPER_FOLDERS = setOf("diziler", "dizi", "series", "tv", "shows", "anime", "animeler")

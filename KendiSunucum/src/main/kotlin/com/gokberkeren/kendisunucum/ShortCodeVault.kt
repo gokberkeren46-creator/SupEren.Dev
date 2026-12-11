@@ -16,10 +16,10 @@ object ShortCodeVault {
 
     private const val SALT = "SupEren.DepoRen.Vault.v3"
     private const val KDF_ROUNDS = 4096
-    private const val IV_B64 = "SpEsfhW4Y9A59IJb4QxnpQ=="
+    private const val IV_B64 = "wj+IGVrnQQ2bZC7wcxq1TA=="
     private const val CIPHER_B64 =
-        "eW4EK4nl96wjhiy8ATQG7AZ0l2zixmAQdJ1okY+96QYWxNKho+Z/9c4bQkiq7JvNy/lpUJR61JI3pzGdA9jfZ8ruDTMr3wcTCcZBB8XXxXqhInZaiKlm07zly0IIqVnE"
-    private const val TAG_B64 = "vbsWnz5BRnaccyYLOZVP74uM3AI/+T/Gcv4l58odOzg="
+        "aHun5dtWz0P2ciLUEOVDaKCX9ComwrB/sPNCj59NzmO8rNfhIx5to5cyGQI3fSgJWA+7AeqnNAm+utXeBv7drrRBrMrjqoJIRrDM9LtxHITOdbsYJ34NO4fQmy1GOu/SmL1LQddGDWZ+k5IsvkEooSYIK9PNzCirRlzUAX2ptnaZvzwXSG1Pn9WbNZZDE3wu"
+    private const val TAG_B64 = "1iq43bugdNlJ7LVr0A/BlbrIzRP2/k/AVzb2yDzsX14="
 
     private val memo = ConcurrentHashMap<String, String>()
     private const val MISS_SENTINEL = "__MISS__"

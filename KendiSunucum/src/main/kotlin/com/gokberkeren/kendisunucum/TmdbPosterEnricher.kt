@@ -81,16 +81,41 @@ class TmdbPosterEnricher {
                             val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use
                             if (arr.length() == 0) return@use
 
+                            val normQ = normalizeCompare(q)
                             var chosen: JSONObject? = null
-                            if (yearHint != null) {
-                                for (i in 0 until minOf(arr.length(), 6)) {
-                                    val o = arr.optJSONObject(i) ?: continue
+                            var bestScore = Int.MIN_VALUE
+                            for (i in 0 until minOf(arr.length(), 10)) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                var score = (10 - i) * 3
+                                val n1 = normalizeCompare(if (isSeries) o.optString("name") else o.optString("title"))
+                                val n2 = normalizeCompare(if (isSeries) o.optString("original_name") else o.optString("original_title"))
+                                when {
+                                    n1 == normQ || n2 == normQ -> score += 120
+                                    n1.startsWith(normQ) || n2.startsWith(normQ) -> score += 35
+                                    n1.contains(normQ) || n2.contains(normQ) -> score += 15
+                                }
+                                if (yearHint != null) {
                                     val d = if (isSeries) o.optString("first_air_date") else o.optString("release_date")
                                     val y = d.take(4).toIntOrNull()
-                                    if (y != null && kotlin.math.abs(y - yearHint) <= 1) {
-                                        chosen = o
-                                        break
+                                    if (y != null) {
+                                        when {
+                                            y == yearHint -> score += 80
+                                            kotlin.math.abs(y - yearHint) == 1 -> score += 45
+                                            kotlin.math.abs(y - yearHint) > 2 -> score -= 40
+                                        }
                                     }
+                                }
+                                val votes = o.optInt("vote_count", 0)
+                                when {
+                                    votes >= 2000 -> score += 55
+                                    votes >= 500 -> score += 35
+                                    votes >= 100 -> score += 20
+                                    votes >= 20 -> score += 8
+                                }
+                                if (o.optDouble("popularity", 0.0) >= 25.0) score += 15
+                                if (score > bestScore) {
+                                    bestScore = score
+                                    chosen = o
                                 }
                             }
                             if (chosen == null) chosen = arr.optJSONObject(0)
@@ -135,6 +160,14 @@ class TmdbPosterEnricher {
             cache[key] = EMPTY
             null
         }
+
+    private fun normalizeCompare(s: String): String {
+        return s.lowercase(Locale.ROOT)
+            .replace('ı', 'i').replace('İ', 'i')
+            .replace('ş', 's').replace('ğ', 'g')
+            .replace('ü', 'u').replace('ö', 'o').replace('ç', 'c')
+            .replace(Regex("""[^a-z0-9]"""), "")
+    }
 
     fun clear() {
         cache.clear()

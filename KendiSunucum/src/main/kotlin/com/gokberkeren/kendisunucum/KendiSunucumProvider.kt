@@ -143,7 +143,7 @@ class KendiSunucumProvider(
                             url = payload,
                             fix = false,
                             initializer = {
-                                this.name = ep.title
+                                this.name = ep.title.takeIf { it.isNotBlank() }
                                 this.season = ep.season
                                 this.episode = ep.episode
                                 this.posterUrl = item.backdropUrl ?: item.posterUrl
@@ -179,7 +179,14 @@ class KendiSunucumProvider(
 
         val rawName = obj.optString("name", "Depo.Ren")
         val quality = obj.optInt("quality", 1080)
-        val headersMap = parseHeadersJson(obj.optJSONObject("headers"))
+        val headersMap = parseHeadersJson(obj.optJSONObject("headers")).toMutableMap()
+
+        // Ensure fresh OAuth Bearer token for Drive v3 API streams (prevents 1-hour expiry during binges)
+        val isDriveApiStream = streamUrl.contains("googleapis.com/drive/v3/files/", ignoreCase = true)
+        val freshToken = if (isDriveApiStream) scanner.getFreshBridgeToken() else null
+        if (!freshToken.isNullOrBlank()) {
+            headersMap["Authorization"] = "Bearer $freshToken"
+        }
 
         val subsArr = obj.optJSONArray("subtitles")
         if (subsArr != null) {
@@ -187,7 +194,10 @@ class KendiSunucumProvider(
                 val so = subsArr.optJSONObject(i) ?: continue
                 val sUrl = so.optString("url", "").trim()
                 val sLang = so.optString("lang", "Türkçe")
-                val sHeaders = parseHeadersJson(so.optJSONObject("headers"))
+                val sHeaders = parseHeadersJson(so.optJSONObject("headers")).toMutableMap()
+                if (!freshToken.isNullOrBlank() && sUrl.contains("googleapis.com/drive/v3/files/", ignoreCase = true)) {
+                    sHeaders["Authorization"] = "Bearer $freshToken"
+                }
                 if (sUrl.startsWith("http")) {
                     subtitleCallback(
                         newSubtitleFile(lang = sLang, url = sUrl) {

@@ -1,0 +1,290 @@
+package com.gokberkeren.kendisunucum
+
+import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.HomePageList
+import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newMovieLoadResponse
+import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newSubtitleFile
+import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesSearchResponse
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.newExtractorLink
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+class KendiSunucumProvider(
+    private val prefs: KendiSunucumPrefs,
+    private val scanner: MediaCatalogScanner,
+    private val enricher: TmdbPosterEnricher
+) : MainAPI() {
+
+    override var mainUrl: String = "https://kendisunucum.local"
+    override var name: String = "Kendi Sunucum"
+    override val hasMainPage: Boolean = true
+    override var lang: String = "tr"
+    override val supportedTypes: Set<TvType> = setOf(TvType.Movie, TvType.TvSeries)
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
+        if (page > 1) return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
+
+        if (!prefs.isConfigured()) {
+            val setupCard = newMovieSearchResponse(
+                name = "⚙️ Kurulum Gerekli (Ayarlardan Drive / Sunucu Ekleyin)",
+                url = SETUP_ITEM_URL,
+                type = TvType.Movie,
+                fix = false
+            )
+            return newHomePageResponse(
+                listOf(HomePageList("Kendi Sunucum — Kurulum", listOf(setupCard))),
+                hasNext = false
+            )
+        }
+
+        val catalog = scanner.getCatalog(forceRefresh = false)
+        if (catalog.isEmpty()) {
+            val emptyCard = newMovieSearchResponse(
+                name = "⚠️ İçerik Bulunamadı (Ayarları veya Klasörü Kontrol Edin)",
+                url = SETUP_ITEM_URL,
+                type = TvType.Movie,
+                fix = false
+            )
+            return newHomePageResponse(
+                listOf(HomePageList("Kendi Sunucum", listOf(emptyCard))),
+                hasNext = false
+            )
+        }
+
+        val allCards = catalog.map { toSearchResponse(it) }
+        val movieCards = catalog.filterIsInstance<PersonalCatalogItem.Movie>().map { toSearchResponse(it) }
+        val seriesCards = catalog.filterIsInstance<PersonalCatalogItem.Series>().map { toSearchResponse(it) }
+
+        val rows = ArrayList<HomePageList>()
+        rows.add(HomePageList("📂 Tüm Arşivim (${allCards.size})", allCards))
+        if (movieCards.isNotEmpty()) {
+            rows.add(HomePageList("🎬 Filmlerim (${movieCards.size})", movieCards))
+        }
+        if (seriesCards.isNotEmpty()) {
+            rows.add(HomePageList("📺 Dizilerim (${seriesCards.size})", seriesCards))
+        }
+
+        return newHomePageResponse(rows, hasNext = false)
+    }
+
+    override suspend fun search(query: String): List<SearchResponse> {
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty() || !prefs.isConfigured()) return emptyList()
+        val catalog = scanner.getCatalog(forceRefresh = false)
+        return catalog.filter { item ->
+            item.cleanTitle.lowercase(Locale.ROOT).contains(q)
+        }.map { toSearchResponse(it) }
+    }
+
+    override suspend fun load(url: String): LoadResponse? {
+        if (url == SETUP_ITEM_URL || !prefs.isConfigured()) {
+            return newMovieLoadResponse(
+                name = "Kendi Sunucum — Kurulum Rehberi",
+                url = SETUP_ITEM_URL,
+                type = TvType.Movie,
+                dataUrl = ""
+            ) {
+                this.plot = "CloudStream > Ayarlar > Eklentiler > Kendi Sunucum yanındaki dişli (⚙️) ikonuna tıklayarak:\n\n" +
+                    "1) Google Drive: Paylaşılan klasör linkinizi (+ isteğe bağlı Drive API Key) veya 1 dakikalık Google Apps Script Web App adresinizi girin.\n" +
+                    "2) WebDAV / HTTP Sunucu: PC, NAS (Synology/QNAP), Nextcloud, Nginx/Caddy veya rclone serve adresinizi (+ varsa kullanıcı adı/şifre) girin.\n" +
+                    "3) JSON Katalog: Kendi JSON liste adresinizi girin.\n\n" +
+                    "Dosya adlarından (örn. S01E01.mkv, Inception.2010.1080p.mkv) dizi/film, TMDB poster/özet ve yanındaki .srt/.vtt altyazılar otomatik eşleştirilir."
+            }
+        }
+
+        val itemId = url.substringAfterLast('/')
+        val catalog = scanner.getCatalog(forceRefresh = false)
+        val item = catalog.firstOrNull { it.id == itemId } ?: return null
+
+        // Ensure TMDB enrichment on detail load even for items beyond top 40
+        if (prefs.tmdbEnrichEnabled && (item.posterUrl.isNullOrBlank() || item.plot.isNullOrBlank())) {
+            val info = enricher.enrich(item.cleanTitle, item.yearHint, item is PersonalCatalogItem.Series)
+            if (info != null) {
+                if (item.posterUrl.isNullOrBlank()) item.posterUrl = info.posterUrl
+                if (item.backdropUrl.isNullOrBlank()) item.backdropUrl = info.backdropUrl
+                if (item.plot.isNullOrBlank()) item.plot = info.overview
+            }
+        }
+
+        return when (item) {
+            is PersonalCatalogItem.Movie -> {
+                val payload = serializeStreamPayload(item.media)
+                newMovieLoadResponse(
+                    name = item.cleanTitle,
+                    url = url,
+                    type = TvType.Movie,
+                    dataUrl = payload
+                ) {
+                    this.posterUrl = item.posterUrl
+                    this.backgroundPosterUrl = item.backdropUrl ?: item.posterUrl
+                    this.year = item.yearHint
+                    this.plot = item.plot ?: "Kaynak dosya: ${item.media.relativePath}"
+                }
+            }
+
+            is PersonalCatalogItem.Series -> {
+                val csEpisodes = ArrayList<Episode>(item.episodes.size)
+                for (ep in item.episodes) {
+                    val payload = serializeStreamPayload(ep.media)
+                    csEpisodes.add(
+                        newEpisode(
+                            url = payload,
+                            fix = false,
+                            initializer = {
+                                this.name = ep.title
+                                this.season = ep.season
+                                this.episode = ep.episode
+                                this.posterUrl = item.backdropUrl ?: item.posterUrl
+                            }
+                        )
+                    )
+                }
+                newTvSeriesLoadResponse(
+                    name = item.cleanTitle,
+                    url = url,
+                    type = TvType.TvSeries,
+                    episodes = csEpisodes
+                ) {
+                    this.posterUrl = item.posterUrl
+                    this.backgroundPosterUrl = item.backdropUrl ?: item.posterUrl
+                    this.year = item.yearHint
+                    this.plot = item.plot ?: "${item.episodes.size} bölüm bulundu."
+                }
+            }
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        if (data.isBlank() || !data.trim().startsWith("{")) return false
+        val obj = try { JSONObject(data) } catch (_: Throwable) { return false }
+        val streamUrl = obj.optString("url", "").trim()
+        if (!streamUrl.startsWith("http")) return false
+
+        val rawName = obj.optString("name", "Kendi Sunucum")
+        val quality = obj.optInt("quality", 1080)
+        val headersMap = parseHeadersJson(obj.optJSONObject("headers"))
+
+        val subsArr = obj.optJSONArray("subtitles")
+        if (subsArr != null) {
+            for (i in 0 until subsArr.length()) {
+                val so = subsArr.optJSONObject(i) ?: continue
+                val sUrl = so.optString("url", "").trim()
+                val sLang = so.optString("lang", "Türkçe")
+                val sHeaders = parseHeadersJson(so.optJSONObject("headers"))
+                if (sUrl.startsWith("http")) {
+                    subtitleCallback(
+                        newSubtitleFile(lang = sLang, url = sUrl) {
+                            if (sHeaders.isNotEmpty()) {
+                                this.headers = sHeaders
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        val isHls = streamUrl.lowercase(Locale.ROOT).contains(".m3u8")
+        val linkType = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+
+        callback(
+            newExtractorLink(
+                source = this.name,
+                name = "${prefs.serverDisplayName} • ${rawName.take(36)}",
+                url = streamUrl,
+                type = linkType
+            ) {
+                this.quality = quality
+                if (headersMap.isNotEmpty()) {
+                    this.headers = headersMap
+                }
+            }
+        )
+        return true
+    }
+
+    private fun toSearchResponse(item: PersonalCatalogItem): SearchResponse {
+        val itemUrl = "$mainUrl/item/${item.id}"
+        return when (item) {
+            is PersonalCatalogItem.Movie -> newMovieSearchResponse(
+                name = item.cleanTitle,
+                url = itemUrl,
+                type = TvType.Movie,
+                fix = false
+            ) {
+                this.posterUrl = item.posterUrl
+                this.year = item.yearHint
+            }
+
+            is PersonalCatalogItem.Series -> newTvSeriesSearchResponse(
+                name = item.cleanTitle,
+                url = itemUrl,
+                type = TvType.TvSeries,
+                fix = false
+            ) {
+                this.posterUrl = item.posterUrl
+                this.year = item.yearHint
+            }
+        }
+    }
+
+    private fun serializeStreamPayload(media: MediaStreamFile): String {
+        val root = JSONObject()
+        root.put("url", media.streamUrl)
+        root.put("name", media.rawName)
+        root.put("quality", media.qualityHint)
+
+        val hObj = JSONObject()
+        media.headers.forEach { (k, v) -> hObj.put(k, v) }
+        root.put("headers", hObj)
+
+        val subsArr = JSONArray()
+        for (sub in media.subtitles) {
+            val so = JSONObject()
+            so.put("lang", sub.langLabel)
+            so.put("url", sub.url)
+            val sh = JSONObject()
+            sub.headers.forEach { (k, v) -> sh.put(k, v) }
+            so.put("headers", sh)
+            subsArr.put(so)
+        }
+        root.put("subtitles", subsArr)
+        return root.toString()
+    }
+
+    private fun parseHeadersJson(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optString(k, "")
+            if (k.isNotBlank() && v.isNotBlank()) {
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    companion object {
+        private const val SETUP_ITEM_URL = "https://kendisunucum.local/setup"
+    }
+}

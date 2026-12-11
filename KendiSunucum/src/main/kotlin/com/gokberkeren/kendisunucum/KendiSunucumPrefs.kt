@@ -1,0 +1,79 @@
+package com.gokberkeren.kendisunucum
+
+import android.content.Context
+import android.util.Base64
+
+enum class ServerMode(val code: String, val label: String) {
+    AUTO("AUTO", "Otomatik Algıla"),
+    DRIVE("DRIVE", "Google Drive"),
+    WEBDAV_HTTP("WEBDAV_HTTP", "WebDAV / HTTP Dizin"),
+    JSON("JSON", "JSON / Apps Script");
+
+    companion object {
+        fun fromCode(code: String?): ServerMode =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: AUTO
+    }
+}
+
+class KendiSunucumPrefs(context: Context) {
+
+    private val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    var serverMode: ServerMode
+        get() = ServerMode.fromCode(sp.getString(KEY_MODE, ServerMode.AUTO.code))
+        set(value) = sp.edit().putString(KEY_MODE, value.code).apply()
+
+    var serverUrl: String
+        get() = sp.getString(KEY_URL, "")?.trim().orEmpty()
+        set(value) = sp.edit().putString(KEY_URL, value.trim()).apply()
+
+    var driveApiKey: String
+        get() = sp.getString(KEY_DRIVE_API_KEY, "")?.trim().orEmpty()
+        set(value) = sp.edit().putString(KEY_DRIVE_API_KEY, value.trim()).apply()
+
+    var username: String
+        get() = sp.getString(KEY_USERNAME, "")?.trim().orEmpty()
+        set(value) = sp.edit().putString(KEY_USERNAME, value.trim()).apply()
+
+    var password: String
+        get() = sp.getString(KEY_PASSWORD, "").orEmpty()
+        set(value) = sp.edit().putString(KEY_PASSWORD, value).apply()
+
+    var tmdbEnrichEnabled: Boolean
+        get() = sp.getBoolean(KEY_TMDB_ENRICH, true)
+        set(value) = sp.edit().putBoolean(KEY_TMDB_ENRICH, value).apply()
+
+    var serverDisplayName: String
+        get() = sp.getString(KEY_DISPLAY_NAME, "Kendi Sunucum")?.trim().takeUnless { it.isNullOrBlank() } ?: "Kendi Sunucum"
+        set(value) = sp.edit().putString(KEY_DISPLAY_NAME, value.trim().ifBlank { "Kendi Sunucum" }).apply()
+
+    fun isConfigured(): Boolean = serverUrl.isNotBlank()
+
+    fun effectiveMode(): ServerMode {
+        if (serverMode != ServerMode.AUTO) return serverMode
+        val u = serverUrl.lowercase()
+        return when {
+            u.contains("script.google.com") || u.contains("script.googleusercontent.com") || u.endsWith(".json") -> ServerMode.JSON
+            u.contains("drive.google.com") || (!u.startsWith("http") && u.length in 18..64 && u.all { it.isLetterOrDigit() || it == '-' || it == '_' }) -> ServerMode.DRIVE
+            else -> ServerMode.WEBDAV_HTTP
+        }
+    }
+
+    fun buildBasicAuthHeader(): String? {
+        if (username.isBlank() && password.isBlank()) return null
+        val raw = "$username:$password"
+        val encoded = Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return "Basic $encoded"
+    }
+
+    companion object {
+        private const val PREFS_NAME = "kendi_sunucum_prefs_v1"
+        private const val KEY_MODE = "server_mode"
+        private const val KEY_URL = "server_url"
+        private const val KEY_DRIVE_API_KEY = "drive_api_key"
+        private const val KEY_USERNAME = "username"
+        private const val KEY_PASSWORD = "password"
+        private const val KEY_TMDB_ENRICH = "tmdb_enrich"
+        private const val KEY_DISPLAY_NAME = "display_name"
+    }
+}

@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
+import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import java.util.concurrent.ConcurrentHashMap
@@ -36,7 +37,11 @@ class IzlemeGunluguPlugin : Plugin() {
         tracker = hook
 
         val app = context.applicationContext as? Application
-        val initialAct = context as? Activity
+        val initialAct = (context as? Activity) ?: try {
+            CommonActivity.activity
+        } catch (_: Throwable) {
+            null
+        }
         if (app != null) {
             hook.register(app, initialAct)
         }
@@ -44,13 +49,17 @@ class IzlemeGunluguPlugin : Plugin() {
         registerSupErenDockBridge()
 
         openSettings = { ctx ->
-            val act = hook.currentActivity() ?: (ctx as? Activity)
+            val act = hook.currentActivity() ?: (ctx as? Activity) ?: try {
+                CommonActivity.activity
+            } catch (_: Throwable) {
+                null
+            }
             if (act != null) {
                 GunlukDialog.show(act, gunlukPrefs, logStore)
             }
         }
 
-        Log.i(TAG, "İzleme Günlüğü loaded")
+        Log.i(TAG, "İzleme Günlüğü v2 loaded (initialAct=${initialAct != null})")
     }
 
     override fun beforeUnload() {
@@ -66,7 +75,11 @@ class IzlemeGunluguPlugin : Plugin() {
     private fun openDialogOnMain() {
         mainHandler.post {
             if (unloaded) return@post
-            val act = tracker?.currentActivity() ?: return@post
+            val act = tracker?.currentActivity() ?: try {
+                CommonActivity.activity
+            } catch (_: Throwable) {
+                null
+            } ?: return@post
             val p = prefs ?: return@post
             val s = store ?: return@post
             GunlukDialog.show(act, p, s)

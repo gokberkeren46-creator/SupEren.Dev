@@ -1,4 +1,4 @@
-version = 3
+version = 4
 
 cloudstream {
     description = "DetayPlus - Film ve dizi detay sayfasında başlığın hemen altına gerçek IMDb puanı, TMDB beğeni yüzdesi, yapım yılı ve süre/sezon rozetlerini ekler. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"

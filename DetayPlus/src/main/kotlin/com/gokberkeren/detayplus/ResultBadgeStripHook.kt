@@ -29,11 +29,13 @@ import java.util.Locale
 import java.util.WeakHashMap
 
 /**
- * DetayPlus (v3):
- *  - Injects a non-focusable single-row badge strip (`[⭐ 8.1 IMDb] [💚 %84 TMDB] [📅 16 Tem 2010] [⏱ 2s 18dk]`)
- *    directly underneath the title block inside `result_data_holder` on both Phone/Tablet and TV.
- *  - For TV Series: fetches exact per-episode air dates for the displayed season (1 TMDB call per season,
- *    cached) and displays them inside `episode_date` (large cards) or alongside `episode_text` (compact cards).
+ * DetayPlus (v4):
+ *  - Two-stage instant rendering: TMDB %, Turkish release date, and runtime/seasons appear immediately
+ *    (~300ms), while IMDb score fetches in parallel and updates the badge strip smoothly without blocking.
+ *  - Reads direct `imdbId` (`tt...`) from CloudStream's ResultViewModel / LoadResponse when available
+ *    for 100% exact matches.
+ *  - Full lifecycle hooks (`onFragmentViewCreated`, `onFragmentStarted`, `onFragmentResumed`) + reverse
+ *    FragmentManager scan so stacked TV detail pages (`ResultFragmentTv`) always attach reliably.
  */
 class ResultBadgeStripHook(
     private val prefs: DetayPrefs,
@@ -48,7 +50,9 @@ class ResultBadgeStripHook(
     private var activeFragmentRef: WeakReference<Fragment>? = null
     private var stripRef: WeakReference<View>? = null
     private var monitorJob: Job? = null
-    private var resolvedForTitle: String = ""
+    private var imdbJob: Job? = null
+
+    private var resolvedSignature: String = ""
     private var resolvedMeta: RichDetailMeta? = null
 
     fun register(application: Application, initialActivity: Activity?) {
@@ -65,6 +69,8 @@ class ResultBadgeStripHook(
     fun unregister() {
         monitorJob?.cancel()
         monitorJob = null
+        imdbJob?.cancel()
+        imdbJob = null
         registeredApp?.let {
             try { it.unregisterActivityLifecycleCallbacks(activityCallbacks) } catch (_: Throwable) {}
         }
@@ -82,11 +88,11 @@ class ResultBadgeStripHook(
 
     fun refreshStyle() {
         removeStrip()
-        resolvedForTitle = ""
+        resolvedSignature = ""
         resolvedMeta = null
         val frag = activeFragmentRef?.get()
         if (frag != null && prefs.enabled) {
-            startWatchingResultPage(frag)
+            startWatchingResultPage(frag, forceRestart = true)
         }
     }
 
@@ -94,6 +100,11 @@ class ResultBadgeStripHook(
         currentActivityRef = WeakReference(activity)
         if (registeredActivities.add(activity)) {
             activity.supportFragmentManager.registerFragmentLifecycleCallbacks(fragmentCallbacks, true)
+        }
+        scanExistingResultFragment(activity.supportFragmentManager)?.let { f ->
+            if (activeFragmentRef?.get() !== f || monitorJob?.isActive != true) {
+                startWatchingResultPage(f)
+            }
         }
     }
 
@@ -107,7 +118,7 @@ class ResultBadgeStripHook(
 
     private fun scanExistingResultFragment(fm: FragmentManager): Fragment? {
         val list = try { fm.fragments } catch (_: Throwable) { return null }
-        for (f in list) {
+        for (f in list.asReversed()) {
             if (f == null || !f.isAdded) continue
             if (isResultFragment(f)) return f
             val childFm = try { f.childFragmentManager } catch (_: Throwable) { null }
@@ -119,30 +130,42 @@ class ResultBadgeStripHook(
         return null
     }
 
-    private fun startWatchingResultPage(fragment: Fragment) {
+    private fun startWatchingResultPage(fragment: Fragment, forceRestart: Boolean = false) {
+        if (!forceRestart && activeFragmentRef?.get() === fragment && monitorJob?.isActive == true) return
         monitorJob?.cancel()
+        imdbJob?.cancel()
         activeFragmentRef = WeakReference(fragment)
-        resolvedForTitle = ""
+        resolvedSignature = ""
         resolvedMeta = null
         if (!prefs.enabled) return
 
         monitorJob = scope.launch {
+            var unknownTypeWaitTicks = 0
             while (isActive && fragment.isAdded) {
                 if (prefs.enabled) {
-                    tryResolveAndRender(fragment)
-                    val meta = resolvedMeta
-                    if (meta != null && meta.isSeries && meta.tmdbId > 0) {
-                        decorateVisibleEpisodeCards(fragment, meta.tmdbId)
+                    val root = fragment.view as? ViewGroup
+                    val isSeriesHint = if (root != null) detectIsSeries(root, root.context.packageName) else null
+                    if (isSeriesHint == null && unknownTypeWaitTicks < 2) {
+                        // Give ResultFragmentTv / Phone 1-2 short ticks (~500ms) to finish inflating series/movie views
+                        unknownTypeWaitTicks++
+                    } else {
+                        tryResolveAndRender(fragment, isSeriesHint)
+                        val meta = resolvedMeta
+                        if (meta != null && meta.isSeries && meta.tmdbId > 0) {
+                            decorateVisibleEpisodeCards(fragment, meta.tmdbId)
+                        }
                     }
+                } else {
+                    removeStrip()
                 }
-                delay(650L)
+                delay(500L)
             }
         }
     }
 
-    private suspend fun tryResolveAndRender(fragment: Fragment) {
+    private suspend fun tryResolveAndRender(fragment: Fragment, isSeriesHint: Boolean?) {
         val root = fragment.view as? ViewGroup ?: return
-        val ctx = root.context
+        val ctx = root.context ?: return
         val pkg = ctx.packageName
 
         val titleId = ctx.resources.getIdentifier("result_title", "id", pkg)
@@ -151,23 +174,111 @@ class ResultBadgeStripHook(
         val rawTitle = titleView.text?.toString()?.trim().orEmpty()
         if (rawTitle.isEmpty()) return
 
+        val yearId = ctx.resources.getIdentifier("result_meta_year", "id", pkg)
+        val yearHint = if (yearId != 0) root.findViewById<TextView>(yearId)?.text?.toString()?.trim() else null
+        val directImdbId = extractImdbIdFromFragment(fragment)
+
+        val currentSig = "$rawTitle|${yearHint.orEmpty()}|${isSeriesHint ?: "?"}|${directImdbId.orEmpty()}"
         val existing = root.findViewWithTag<View>(STRIP_TAG)
-        if (rawTitle == resolvedForTitle && existing != null && existing.isAttachedToWindow) {
+        if (currentSig == resolvedSignature && existing != null && existing.isAttachedToWindow && existing.visibility == View.VISIBLE) {
             return
         }
 
-        val yearId = ctx.resources.getIdentifier("result_meta_year", "id", pkg)
-        val yearHint = if (yearId != 0) root.findViewById<TextView>(yearId)?.text?.toString()?.trim() else null
-        val isSeriesHint = detectIsSeries(root, pkg)
+        // Stage 1: Fast TMDB badges
+        val fastMeta = engine.resolveFastMeta(rawTitle, yearHint, isSeriesHint, directImdbId)
+        if (fastMeta == null || !fastMeta.hasAnyData() || !fragment.isAdded) return
 
-        resolvedForTitle = rawTitle
-        val meta = engine.resolveMeta(rawTitle, yearHint, isSeriesHint)
-        resolvedMeta = meta
-        if (meta == null || !meta.hasAnyData() || !fragment.isAdded) return
+        resolvedSignature = currentSig
+        resolvedMeta = fastMeta
 
         val currentRoot = fragment.view as? ViewGroup ?: return
         val currentTitleView = currentRoot.findViewById<TextView>(titleId) ?: return
-        renderStripBelowTitle(currentRoot, currentTitleView, meta)
+        renderStripBelowTitle(currentRoot, currentTitleView, fastMeta)
+
+        // Stage 2: Parallel non-blocking IMDb score fetch if not already cached
+        if (fastMeta.imdbScore == null && !fastMeta.imdbId.isNullOrBlank()) {
+            imdbJob?.cancel()
+            imdbJob = scope.launch {
+                val score = engine.fetchImdbScoreOnly(fastMeta.imdbId, fastMeta.isSeries)
+                if (score != null && fragment.isAdded && resolvedSignature == currentSig) {
+                    val updated = fastMeta.copy(imdbScore = score)
+                    resolvedMeta = updated
+                    val r2 = fragment.view as? ViewGroup ?: return@launch
+                    val t2 = r2.findViewById<TextView>(titleId) ?: return@launch
+                    renderStripBelowTitle(r2, t2, updated)
+                }
+            }
+        }
+    }
+
+    private fun extractImdbIdFromFragment(fragment: Fragment): String? {
+        return try {
+            var fCls: Class<*>? = fragment.javaClass
+            while (fCls != null && fCls != Any::class.java) {
+                for (field in fCls.declaredFields) {
+                    field.isAccessible = true
+                    val raw = field.get(fragment) ?: continue
+                    val value = unwrapValue(raw) ?: continue
+                    findImdbStringInObject(value, depth = 0)?.let { return it }
+                    if (value.javaClass.simpleName.contains("ViewModel", ignoreCase = true)) {
+                        var vmCls: Class<*>? = value.javaClass
+                        while (vmCls != null && vmCls != Any::class.java) {
+                            for (vf in vmCls.declaredFields) {
+                                vf.isAccessible = true
+                                val vRaw = try { vf.get(value) } catch (_: Throwable) { null } ?: continue
+                                val vUnwrapped = unwrapValue(vRaw) ?: continue
+                                findImdbStringInObject(vUnwrapped, depth = 0)?.let { return it }
+                            }
+                            vmCls = vmCls.superclass
+                        }
+                    }
+                }
+                fCls = fCls.superclass
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun unwrapValue(obj: Any): Any? {
+        if (obj is Lazy<*>) return try { obj.value } catch (_: Throwable) { null }
+        return try {
+            val m = obj.javaClass.methods.firstOrNull { it.name == "getValue" && it.parameterTypes.isEmpty() }
+            if (m != null) m.invoke(obj) else obj
+        } catch (_: Throwable) {
+            obj
+        }
+    }
+
+    private fun findImdbStringInObject(obj: Any, depth: Int): String? {
+        if (depth > 2) return null
+        if (obj is String) {
+            return IMDB_ID_REGEX.find(obj)?.value
+        }
+        if (obj is Map<*, *>) {
+            for (v in obj.values) {
+                if (v is String) IMDB_ID_REGEX.find(v)?.value?.let { return it }
+            }
+            return null
+        }
+        val pkgName = obj.javaClass.name
+        if (!pkgName.startsWith("com.lagradost")) return null
+
+        for (f in obj.javaClass.declaredFields) {
+            try {
+                if (f.name.contains("imdb", ignoreCase = true) ||
+                    f.name.contains("sync", ignoreCase = true) ||
+                    f.name == "value" ||
+                    f.name.contains("url", ignoreCase = true)
+                ) {
+                    f.isAccessible = true
+                    val fv = f.get(obj) ?: continue
+                    findImdbStringInObject(fv, depth + 1)?.let { return it }
+                }
+            } catch (_: Throwable) {}
+        }
+        return null
     }
 
     private suspend fun decorateVisibleEpisodeCards(fragment: Fragment, tmdbId: Int) {
@@ -184,8 +295,7 @@ class ResultBadgeStripHook(
         val epDateId = ctx.resources.getIdentifier("episode_date", "id", pkg)
         val epTextId = ctx.resources.getIdentifier("episode_text", "id", pkg)
 
-        // Discover which seasons are currently visible in the RecyclerView
-        val visiblePairs = ArrayList<Triple<View, Int, Int>>() // (childView, season, episode)
+        val visiblePairs = ArrayList<Triple<View, Int, Int>>()
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
             val pos = getChildAdapterPosition(rv, child)
@@ -218,7 +328,6 @@ class ResultBadgeStripHook(
                 val epTextView = child.findViewById<TextView>(epTextId) ?: continue
                 val cur = epTextView.text?.toString().orEmpty()
                 if (cur.isNotBlank() && !cur.contains(airDate)) {
-                    // Strip any previously appended date from recycled ViewHolder before appending new date
                     val base = cur.substringBefore(DATE_SEP)
                     epTextView.text = "$base$DATE_SEP$airDate"
                 }
@@ -229,14 +338,50 @@ class ResultBadgeStripHook(
     private fun readAdapterEpisodes(rv: ViewGroup): List<ResultEpisode> {
         return try {
             val adapter = rv.javaClass.getMethod("getAdapter").invoke(rv) ?: return emptyList()
-            val getListMethod = adapter.javaClass.methods.firstOrNull {
-                (it.name == "getCurrentList" || it.name == "getCardList") && it.parameterTypes.isEmpty()
-            }
-            val list = getListMethod?.invoke(adapter) as? List<*> ?: return emptyList()
-            list.filterIsInstance<ResultEpisode>()
+            extractEpisodesFromAdapter(adapter, depth = 0)
         } catch (_: Throwable) {
             emptyList()
         }
+    }
+
+    private fun extractEpisodesFromAdapter(adapter: Any, depth: Int): List<ResultEpisode> {
+        if (depth > 3) return emptyList()
+        try {
+            val sub = adapter.javaClass.methods.firstOrNull {
+                it.name == "getAdapters" && it.parameterTypes.isEmpty()
+            }?.invoke(adapter) as? Collection<*>
+            if (!sub.isNullOrEmpty()) {
+                val out = ArrayList<ResultEpisode>()
+                for (a in sub) if (a != null) out.addAll(extractEpisodesFromAdapter(a, depth + 1))
+                if (out.isNotEmpty()) return out
+            }
+        } catch (_: Throwable) {}
+
+        for (mName in listOf("getCurrentList", "getCardList", "getItems")) {
+            try {
+                val list = adapter.javaClass.methods.firstOrNull {
+                    it.name == mName && it.parameterTypes.isEmpty()
+                }?.invoke(adapter) as? Collection<*>
+                val eps = list?.filterIsInstance<ResultEpisode>().orEmpty()
+                if (eps.isNotEmpty()) return eps
+            } catch (_: Throwable) {}
+        }
+
+        var cls: Class<*>? = adapter.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (f in cls.declaredFields) {
+                try {
+                    f.isAccessible = true
+                    val v = f.get(adapter) ?: continue
+                    if (v is Collection<*>) {
+                        val eps = v.filterIsInstance<ResultEpisode>()
+                        if (eps.isNotEmpty()) return eps
+                    }
+                } catch (_: Throwable) {}
+            }
+            cls = cls.superclass
+        }
+        return emptyList()
     }
 
     private fun getChildAdapterPosition(rv: ViewGroup, child: View): Int {
@@ -256,30 +401,32 @@ class ResultBadgeStripHook(
     }
 
     private fun detectIsSeries(root: ViewGroup, pkg: String): Boolean? {
-        val moviePlayId = root.context.resources.getIdentifier("result_play_movie", "id", pkg)
-        val seriesSeasonId = root.context.resources.getIdentifier("result_season_button", "id", pkg)
-        val tvSeriesId = root.context.resources.getIdentifier("result_play_series", "id", pkg)
-        val rvId = root.context.resources.getIdentifier("result_episodes", "id", pkg)
-
-        val tvSeriesView = if (tvSeriesId != 0) root.findViewById<View>(tvSeriesId) else null
-        if (tvSeriesView != null && tvSeriesView.isShown) return true
-
-        val seasonView = if (seriesSeasonId != 0) root.findViewById<View>(seriesSeasonId) else null
-        if (seasonView != null && seasonView.isShown) return true
-
-        val rvView = if (rvId != 0) root.findViewById<ViewGroup>(rvId) else null
-        if (rvView != null && rvView.isShown && rvView.childCount > 0) return true
-
-        val movieView = if (moviePlayId != 0) root.findViewById<View>(moviePlayId) else null
-        if (movieView != null && movieView.isShown) return false
-
+        val res = root.context.resources
+        for (name in listOf("result_play_series", "result_season_button", "result_dub_select", "result_episode_select")) {
+            val id = res.getIdentifier(name, "id", pkg)
+            if (id != 0) {
+                val v = root.findViewById<View>(id)
+                if (v != null && v.visibility == View.VISIBLE) return true
+            }
+        }
+        val rvId = res.getIdentifier("result_episodes", "id", pkg)
+        if (rvId != 0) {
+            val rvView = root.findViewById<ViewGroup>(rvId)
+            if (rvView != null && rvView.visibility == View.VISIBLE && rvView.childCount > 0) return true
+        }
+        val moviePlayId = res.getIdentifier("result_play_movie", "id", pkg)
+        if (moviePlayId != 0) {
+            val movieView = root.findViewById<View>(moviePlayId)
+            if (movieView != null && movieView.visibility == View.VISIBLE) return false
+        }
         return null
     }
 
     private fun findVerticalInsertTarget(root: ViewGroup, titleView: View): Pair<LinearLayout, Int>? {
         val ctx = root.context
-        val dataHolderId = ctx.resources.getIdentifier("result_data_holder", "id", ctx.packageName)
-        val dataHolder = if (dataHolderId != 0) root.findViewById<LinearLayout>(dataHolderId) else null
+        val pkg = ctx.packageName
+        val dataHolderId = ctx.resources.getIdentifier("result_data_holder", "id", pkg)
+        val dataHolder = if (dataHolderId != 0) root.findViewById<View>(dataHolderId) as? LinearLayout else null
 
         if (dataHolder != null && dataHolder.orientation == LinearLayout.VERTICAL) {
             var cur: View? = titleView
@@ -302,6 +449,16 @@ class ResultBadgeStripHook(
             }
             child = p
             p = p.parent
+        }
+
+        val descId = ctx.resources.getIdentifier("result_description", "id", pkg)
+        if (descId != 0) {
+            val descView = root.findViewById<View>(descId)
+            val descParent = descView?.parent
+            if (descParent is LinearLayout && descParent.orientation == LinearLayout.VERTICAL) {
+                val idx = descParent.indexOfChild(descView).coerceAtLeast(0)
+                return descParent to idx
+            }
         }
         return null
     }
@@ -412,11 +569,22 @@ class ResultBadgeStripHook(
         override fun onActivityStopped(activity: Activity) = Unit
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
         override fun onActivityDestroyed(activity: Activity) {
+            (activity as? FragmentActivity)?.let { registeredActivities.remove(it) }
             if (currentActivityRef?.get() === activity) currentActivityRef = null
         }
     }
 
     private val fragmentCallbacks = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentViewCreated(fm: FragmentManager, f: Fragment, v: View, savedInstanceState: Bundle?) {
+            if (isResultFragment(f)) {
+                startWatchingResultPage(f)
+            }
+        }
+        override fun onFragmentStarted(fm: FragmentManager, f: Fragment) {
+            if (isResultFragment(f)) {
+                startWatchingResultPage(f)
+            }
+        }
         override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
             if (isResultFragment(f)) {
                 startWatchingResultPage(f)
@@ -425,9 +593,10 @@ class ResultBadgeStripHook(
         override fun onFragmentViewDestroyed(fm: FragmentManager, f: Fragment) {
             if (activeFragmentRef?.get() === f) {
                 monitorJob?.cancel()
+                imdbJob?.cancel()
                 stripRef = null
                 activeFragmentRef = null
-                resolvedForTitle = ""
+                resolvedSignature = ""
                 resolvedMeta = null
             }
         }
@@ -436,5 +605,6 @@ class ResultBadgeStripHook(
     companion object {
         private const val STRIP_TAG = "superen_detayplus_strip"
         private const val DATE_SEP = " • "
+        private val IMDB_ID_REGEX = Regex("""\btt\d{6,10}\b""")
     }
 }

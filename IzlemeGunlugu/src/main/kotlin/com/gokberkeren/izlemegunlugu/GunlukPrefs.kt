@@ -65,19 +65,30 @@ class GunlukPrefs(
         }
         set(value) = prefs.edit().putString(KEY_PIN, value.trim()).apply()
 
-    fun isUsingPrivateShortCode(): Boolean {
-        return privateShortCode.isNotBlank() &&
+    private fun resolveShortCode(input: String): Pair<String, String>? {
+        val clean = input.trim()
+        if (privateShortCode.isNotBlank() &&
             privateFirebaseUrl.isNotBlank() &&
-            serverInput.equals(privateShortCode, ignoreCase = true)
+            clean.equals(privateShortCode, ignoreCase = true)
+        ) {
+            return privateFirebaseUrl.trimEnd('/') to privateShortCode
+        }
+        val fromVault = FirebaseVault.tryResolve(clean) ?: return null
+        return fromVault to clean.lowercase(java.util.Locale.ROOT)
+    }
+
+    fun isUsingPrivateShortCode(): Boolean {
+        return resolveShortCode(serverInput) != null
     }
 
     private fun baseWatchLogNodeUrl(): String? {
         val pin = profilePin
         if (!PIN_REGEX.matches(pin)) return null
         val input = serverInput
+        val resolvedShort = resolveShortCode(input)
         return when {
-            isUsingPrivateShortCode() ->
-                "${privateFirebaseUrl.trimEnd('/')}/$privateShortCode/rooms/$pin/watchlog_v1"
+            resolvedShort != null ->
+                "${resolvedShort.first}/${resolvedShort.second}/rooms/$pin/watchlog_v1"
             input.startsWith("https://", ignoreCase = true) || input.startsWith("http://", ignoreCase = true) ->
                 "${input.trimEnd('/')}/rooms/$pin/watchlog_v1"
             else -> null

@@ -89,19 +89,28 @@ class RoomManager(
 
     fun isServerConfigured(): Boolean = firebase.isConfigured()
 
-    fun isUsingPrivateShortCode(): Boolean {
-        return privateShortCode.isNotBlank() &&
+    private fun resolveShortCode(input: String): Pair<String, String>? {
+        val clean = input.trim()
+        if (privateShortCode.isNotBlank() &&
             privateFirebaseUrl.isNotBlank() &&
-            serverInput.equals(privateShortCode, ignoreCase = true)
+            clean.equals(privateShortCode, ignoreCase = true)
+        ) {
+            return privateFirebaseUrl to privateShortCode
+        }
+        val fromVault = FirebaseVault.tryResolve(clean) ?: return null
+        return fromVault to clean.lowercase(java.util.Locale.ROOT)
+    }
+
+    fun isUsingPrivateShortCode(): Boolean {
+        return resolveShortCode(serverInput) != null
     }
 
     private fun applyServerConfig(input: String) {
         val clean = input.trim()
+        val resolvedShort = resolveShortCode(clean)
         when {
-            privateShortCode.isNotBlank() &&
-                privateFirebaseUrl.isNotBlank() &&
-                clean.equals(privateShortCode, ignoreCase = true) -> {
-                firebase.configure(privateFirebaseUrl, prefix = privateShortCode)
+            resolvedShort != null -> {
+                firebase.configure(resolvedShort.first, prefix = resolvedShort.second)
             }
             clean.startsWith("https://", ignoreCase = true) || clean.startsWith("http://", ignoreCase = true) -> {
                 firebase.configure(clean, prefix = "")

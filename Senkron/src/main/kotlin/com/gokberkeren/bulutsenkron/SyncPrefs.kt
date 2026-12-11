@@ -32,19 +32,30 @@ class SyncPrefs(
         get() = prefs.getString(KEY_LAST_SUMMARY, "Henüz eşitlenmedi") ?: "Henüz eşitlenmedi"
         set(value) = prefs.edit().putString(KEY_LAST_SUMMARY, value).apply()
 
-    fun isUsingPrivateShortCode(): Boolean {
-        return privateShortCode.isNotBlank() &&
+    private fun resolveVaultShortCodeUrl(input: String): Pair<String, String>? {
+        val clean = input.trim()
+        if (privateShortCode.isNotBlank() &&
             privateFirebaseUrl.isNotBlank() &&
-            serverInput.equals(privateShortCode, ignoreCase = true)
+            clean.equals(privateShortCode, ignoreCase = true)
+        ) {
+            return privateFirebaseUrl.trimEnd('/') to privateShortCode
+        }
+        val fromVault = FirebaseVault.tryResolve(clean) ?: return null
+        return fromVault to clean.lowercase(java.util.Locale.ROOT)
+    }
+
+    fun isUsingPrivateShortCode(): Boolean {
+        return resolveVaultShortCodeUrl(serverInput) != null
     }
 
     fun resolveEndpointUrl(): String? {
         val pin = profilePin
         if (!PIN_REGEX.matches(pin)) return null
         val input = serverInput
+        val resolvedShort = resolveVaultShortCodeUrl(input)
         return when {
-            isUsingPrivateShortCode() ->
-                "${privateFirebaseUrl.trimEnd('/')}/$privateShortCode/rooms/$pin/cloudsync_v5.json"
+            resolvedShort != null ->
+                "${resolvedShort.first}/${resolvedShort.second}/rooms/$pin/cloudsync_v5.json"
             input.startsWith("https://", ignoreCase = true) || input.startsWith("http://", ignoreCase = true) ->
                 "${input.trimEnd('/')}/rooms/$pin/cloudsync_v5.json"
             else -> null

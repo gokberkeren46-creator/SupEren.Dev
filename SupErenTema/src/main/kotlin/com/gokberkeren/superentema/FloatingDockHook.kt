@@ -84,6 +84,8 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
     @Volatile
     private var unloaded: Boolean = false
 
+    private var isAttaching: Boolean = false
+
     @Volatile
     private var selectedItemId: Int = -1
 
@@ -120,16 +122,18 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
     }
 
+    private val dockRefreshRunnable = Runnable {
+        if (!unloaded) {
+            currentActivity()?.let { ensureAttached(it) }
+        }
+    }
+
     fun register(application: Application, initialActivity: Activity?) {
         registeredApp = application
         System.getProperties()[PROP_DOCK_ACTIVE] = prefs.enabled
         System.getProperties()[PROP_DOCK_REFRESH] = Runnable {
-            mainHandler.post {
-                if (!unloaded) {
-                    detachDock()
-                    currentActivity()?.let { ensureAttached(it) }
-                }
-            }
+            mainHandler.removeCallbacks(dockRefreshRunnable)
+            mainHandler.post(dockRefreshRunnable)
         }
         application.registerActivityLifecycleCallbacks(activityCallbacks)
         (initialActivity as? FragmentActivity)?.let { attachToActivity(it) }
@@ -141,6 +145,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         System.getProperties().remove(PROP_DOCK_ACTIVE)
         System.getProperties().remove(PROP_DOCK_REFRESH)
         mainHandler.removeCallbacks(enforceRunnable)
+        mainHandler.removeCallbacks(dockRefreshRunnable)
         registeredApp?.let {
             try { it.unregisterActivityLifecycleCallbacks(activityCallbacks) } catch (_: Throwable) {}
         }
@@ -190,7 +195,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 ensureAttached(act)
             }
             applyAccentAndStyle()
-            enforceState()
+            enforceState(allowAttach = false)
         }
     }
 
@@ -225,6 +230,17 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
     }
 
     private fun ensureAttached(activity: FragmentActivity) {
+        if (unloaded || !prefs.enabled || isAttaching) return
+        if (activity.isFinishing || activity.isDestroyed) return
+        isAttaching = true
+        try {
+            ensureAttachedInternal(activity)
+        } finally {
+            isAttaching = false
+        }
+    }
+
+    private fun ensureAttachedInternal(activity: FragmentActivity) {
         if (unloaded || !prefs.enabled) return
         val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
 
@@ -297,12 +313,11 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         val existingOverlay = dockOverlay
         if (dockHost === content &&
             existingOverlay != null &&
-            existingOverlay.isAttachedToWindow &&
             existingOverlay.parent === content &&
             builtSignature == sig
         ) {
             applyAccentAndStyle()
-            enforceState()
+            enforceState(allowAttach = false)
             return
         }
 
@@ -312,7 +327,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         if (focusedDockItemId == -1) focusedDockItemId = selectedItemId
         buildDock(content)
         applyAccentAndStyle()
-        enforceState()
+        enforceState(allowAttach = false)
     }
 
     private fun buildDock(container: ViewGroup) {
@@ -788,14 +803,14 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
     }
 
-    private fun enforceState() {
+    private fun enforceState(allowAttach: Boolean = true) {
         if (unloaded || !prefs.enabled) return
         val act = currentActivity() ?: return
         if (!act.javaClass.name.contains("MainActivity")) return
 
         val content = act.findViewById<ViewGroup>(android.R.id.content) ?: return
         val overlay = dockOverlay
-        if (overlay == null || !overlay.isAttachedToWindow || overlay.parent !== content || dockHost !== content) {
+        if (allowAttach && !isAttaching && (overlay == null || overlay.parent !== content || dockHost !== content)) {
             ensureAttached(act)
         }
 

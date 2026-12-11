@@ -47,14 +47,14 @@ object KendiSunucumSettingsDialog {
         }
 
         card.addView(TextView(activity).apply {
-            text = "☁️ Kendi Sunucum — Ayarlar"
+            text = "☁️ Kendi Sunucum v2 — Ayarlar"
             textSize = 18f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(Color.WHITE)
         })
         card.addView(TextView(activity).apply {
-            text = "Google Drive klasör linki, Apps Script köprüsü, WebDAV/HTTP dizin veya JSON katalog bağlayın."
-            textSize = 12f
+            text = "Klasör düzeni: 'Film Adı (2024)/film.geo' veya 'Dizi Adı/1.bolum.geo' — TMDB adı klasörden okunur, .geo doğrudan oynatılır."
+            textSize = 11.8f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, dp(4), 0, dp(10))
         })
@@ -99,6 +99,17 @@ object KendiSunucumSettingsDialog {
         )
         card.addView(etUrl)
 
+        // Custom video extensions (.geo etc.)
+        card.addView(makeLabel(activity, "Özel Video Uzantıları (.mp4/.mkv'ye ek olarak virgülle)", d))
+        val etCustomExts = makeInput(
+            activity,
+            prefs.customVideoExtensions,
+            "geo (örn: geo, vid, dat)",
+            InputType.TYPE_CLASS_TEXT,
+            d
+        )
+        card.addView(etCustomExts)
+
         // Optional Drive API Key
         card.addView(makeLabel(activity, "Google Drive API Key (İsteğe Bağlı — alt klasörler & büyük dosyalar için)", d))
         val etApiKey = makeInput(
@@ -142,7 +153,7 @@ object KendiSunucumSettingsDialog {
         var tmdbEnabled = prefs.tmdbEnrichEnabled
         val btnTmdb = makeChip(activity, "", tmdbEnabled, d) {}
         fun refreshTmdbBtn() {
-            btnTmdb.text = if (tmdbEnabled) "TMDB Otomatik Poster & Özet: Açık ✓" else "TMDB Otomatik Poster & Özet: Kapalı ✕"
+            btnTmdb.text = if (tmdbEnabled) "TMDB Klasör Adından Otomatik Poster & Özet: Açık ✓" else "TMDB Otomatik Poster & Özet: Kapalı ✕"
             btnTmdb.background = chipBg(tmdbEnabled, d)
         }
         btnTmdb.setOnClickListener {
@@ -166,6 +177,7 @@ object KendiSunucumSettingsDialog {
         fun saveInputsToPrefs() {
             prefs.serverMode = selectedMode
             prefs.serverUrl = etUrl.text?.toString().orEmpty()
+            prefs.customVideoExtensions = etCustomExts.text?.toString().orEmpty()
             prefs.driveApiKey = etApiKey.text?.toString().orEmpty()
             prefs.username = etUser.text?.toString().orEmpty()
             prefs.password = etPass.text?.toString().orEmpty()
@@ -173,7 +185,6 @@ object KendiSunucumSettingsDialog {
             scanner.invalidateCache()
         }
 
-        // Action buttons: Test Connection & Save/Close
         val actionsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -189,7 +200,7 @@ object KendiSunucumSettingsDialog {
                 return@makeChip
             }
             tvStatus.setTextColor(Color.parseColor("#38BDF8"))
-            tvStatus.text = "Sunucu taranıyor (${prefs.effectiveMode().label})..."
+            tvStatus.text = "Sunucu taranıyor (${prefs.effectiveMode().label}, uzantılar: .${prefs.customVideoExtensions})..."
             uiScope.launch {
                 val items = scanner.getCatalog(forceRefresh = true)
                 val movies = items.count { it is PersonalCatalogItem.Movie }
@@ -197,7 +208,7 @@ object KendiSunucumSettingsDialog {
                 val totalEps = series.sumOf { it.episodes.size }
                 if (items.isEmpty()) {
                     tvStatus.setTextColor(Color.parseColor("#FBBF24"))
-                    tvStatus.text = "⚠️ Bağlantı kuruldu veya adres okunamadı ama video bulunamadı. Klasör paylaşımını/şifreyi kontrol edin."
+                    tvStatus.text = "⚠️ Video bulunamadı. Klasör paylaşımını, uzantıyı (.${prefs.customVideoExtensions}) veya şifreyi kontrol edin."
                 } else {
                     tvStatus.setTextColor(Color.parseColor("#34D399"))
                     tvStatus.text = "✓ Başarılı: $movies Film, ${series.size} Dizi ($totalEps Bölüm) hazır!"

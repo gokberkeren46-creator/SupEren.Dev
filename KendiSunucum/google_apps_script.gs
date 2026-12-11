@@ -1,7 +1,11 @@
 /**
- * SupEren.Dev — Kendi Sunucum (Google Drive Köprüsü)
+ * SupEren.Dev — Kendi Sunucum v2 (Google Drive Köprüsü — Klasör TMDB & .geo Desteği)
  *
- * Kurulum (60 saniye, API Key gerekmez, 100 MB+ ve 4K büyük MKV/MP4 dosyaları kesintisiz oynatır):
+ * Önerilen Klasör Düzeni (TMDB poster/özet doğrudan KLASÖR ADINDAN okunur, .geo uzantısı direkt oynatılır):
+ *   - Film Örneği : Inception (2010)/film.geo   (+ varsa altyazi.srt)
+ *   - Dizi Örneği : Breaking Bad/1.bolum.geo, 2.bolum.geo   veya   Breaking Bad/Sezon 1/1.bolum.geo
+ *
+ * Kurulum (60 saniye, API Key gerekmez, 100 MB+ ve 4K büyük dosyaları kesintisiz oynatır):
  * 1. https://script.google.com adresine gidin ve "Yeni Proje" açın.
  * 2. Bu kodu yapıştırın ve aşağıdaki ROOT_FOLDER_ID kısmına Google Drive klasörünüzün ID'sini yazın
  *    (Drive klasör linkindeki /folders/ sonrasındaki kod).
@@ -21,7 +25,7 @@ function doGet(e) {
   scanFolder_(root, "", 0, files);
 
   const output = {
-    source: "SupEren-DriveBridge-v1",
+    source: "SupEren-DriveBridge-v2",
     accessToken: token,
     files: files
   };
@@ -31,21 +35,22 @@ function doGet(e) {
 }
 
 function scanFolder_(folder, parentPath, depth, out) {
-  if (depth > 3) return;
-  const currentPath = parentPath ? (parentPath + "/" + folder.getName()) : "";
+  if (depth > 4) return;
   const fileIt = folder.getFiles();
   while (fileIt.hasNext()) {
     const f = fileIt.next();
     out.push({
       id: f.getId(),
       name: f.getName(),
-      path: currentPath ? (currentPath + "/" + f.getName()) : f.getName(),
+      path: parentPath ? (parentPath + "/" + f.getName()) : f.getName(),
       size: f.getSize(),
       mimeType: f.getMimeType()
     });
   }
   const subIt = folder.getFolders();
   while (subIt.hasNext()) {
-    scanFolder_(subIt.next(), currentPath || folder.getName(), depth + 1, out);
+    const sub = subIt.next();
+    const nextPath = parentPath ? (parentPath + "/" + sub.getName()) : sub.getName();
+    scanFolder_(sub, nextPath, depth + 1, out);
   }
 }

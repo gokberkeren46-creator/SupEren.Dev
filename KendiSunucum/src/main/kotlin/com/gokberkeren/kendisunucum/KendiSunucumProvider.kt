@@ -102,7 +102,7 @@ class KendiSunucumProvider(
                     "1) Google Drive: Paylaşılan klasör linkinizi (+ isteğe bağlı Drive API Key) veya 1 dakikalık Google Apps Script Web App adresinizi girin.\n" +
                     "2) WebDAV / HTTP Sunucu: PC, NAS (Synology/QNAP), Nextcloud, Nginx/Caddy veya rclone serve adresinizi (+ varsa kullanıcı adı/şifre) girin.\n" +
                     "3) JSON Katalog: Kendi JSON liste adresinizi girin.\n\n" +
-                    "Dosya adlarından (örn. S01E01.mkv, Inception.2010.1080p.mkv) dizi/film, TMDB poster/özet ve yanındaki .srt/.vtt altyazılar otomatik eşleştirilir."
+                    "Dosya & Klasör Düzeni: Her içeriği kendi klasörüne koyun (örn. 'Inception (2010)/film.geo' veya 'Breaking Bad/1.bolum.geo'). TMDB poster ve özet doğrudan KLASÖR ADINDAN okunur; .geo (ve .mp4/.mkv) uzantılı videolar ile yanındaki .srt/.vtt altyazılar tıklandığı anda doğrudan oynatılır."
             }
         }
 

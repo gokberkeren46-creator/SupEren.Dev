@@ -1,7 +1,7 @@
-version = 1
+version = 2
 
 cloudstream {
-    description = "Kendi Sunucum - Google Drive klasörünüzdeki veya kendi WebDAV / HTTP / NAS / PC sunucunuzdaki film ve dizileri (yanındaki .srt/.vtt altyazılar ve otomatik TMDB poster/özet eşleştirmesiyle) doğrudan CloudStream içinde arayıp izlemenizi sağlar. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
+    description = "Kendi Sunucum - Google Drive veya kendi WebDAV / HTTP / NAS / PC sunucunuzdaki klasörlü arşivi (klasör adından otomatik TMDB poster/özet okuma, .geo özel uzantılı videoları doğrudan oynatma ve yan .srt/.vtt altyazı desteğiyle) CloudStream içinde izlemenizi sağlar. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
     authors = listOf("gokberkeren46-creator")
     status = 1
     tvTypes = listOf("Movie", "TvSeries")

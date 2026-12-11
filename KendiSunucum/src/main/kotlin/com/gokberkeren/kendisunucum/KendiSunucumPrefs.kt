@@ -2,6 +2,7 @@ package com.gokberkeren.kendisunucum
 
 import android.content.Context
 import android.util.Base64
+import java.util.Locale
 
 enum class ServerMode(val code: String, val label: String) {
     AUTO("AUTO", "Otomatik Algıla"),
@@ -43,15 +44,36 @@ class KendiSunucumPrefs(context: Context) {
         get() = sp.getBoolean(KEY_TMDB_ENRICH, true)
         set(value) = sp.edit().putBoolean(KEY_TMDB_ENRICH, value).apply()
 
+    /** Comma/space-separated custom video extensions (default: "geo") */
+    var customVideoExtensions: String
+        get() = sp.getString(KEY_CUSTOM_EXTS, DEFAULT_CUSTOM_EXT)?.trim().takeUnless { it.isNullOrBlank() } ?: DEFAULT_CUSTOM_EXT
+        set(value) {
+            val cleaned = value.split(',', ';', ' ')
+                .map { it.trim().trimStart('.').lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() && it.all(Char::isLetterOrDigit) }
+                .distinct()
+                .joinToString(", ")
+                .ifBlank { DEFAULT_CUSTOM_EXT }
+            sp.edit().putString(KEY_CUSTOM_EXTS, cleaned).apply()
+        }
+
     var serverDisplayName: String
         get() = sp.getString(KEY_DISPLAY_NAME, "Kendi Sunucum")?.trim().takeUnless { it.isNullOrBlank() } ?: "Kendi Sunucum"
         set(value) = sp.edit().putString(KEY_DISPLAY_NAME, value.trim().ifBlank { "Kendi Sunucum" }).apply()
+
+    fun allVideoExtensions(): Set<String> {
+        val custom = customVideoExtensions
+            .split(',', ';', ' ')
+            .map { it.trim().trimStart('.').lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+        return STANDARD_VIDEO_EXTS + custom
+    }
 
     fun isConfigured(): Boolean = serverUrl.isNotBlank()
 
     fun effectiveMode(): ServerMode {
         if (serverMode != ServerMode.AUTO) return serverMode
-        val u = serverUrl.lowercase()
+        val u = serverUrl.lowercase(Locale.ROOT)
         return when {
             u.contains("script.google.com") || u.contains("script.googleusercontent.com") || u.endsWith(".json") -> ServerMode.JSON
             u.contains("drive.google.com") || (!u.startsWith("http") && u.length in 18..64 && u.all { it.isLetterOrDigit() || it == '-' || it == '_' }) -> ServerMode.DRIVE
@@ -74,6 +96,9 @@ class KendiSunucumPrefs(context: Context) {
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD = "password"
         private const val KEY_TMDB_ENRICH = "tmdb_enrich"
+        private const val KEY_CUSTOM_EXTS = "custom_video_exts"
         private const val KEY_DISPLAY_NAME = "display_name"
+        private const val DEFAULT_CUSTOM_EXT = "geo"
+        val STANDARD_VIDEO_EXTS = setOf("mp4", "mkv", "webm", "m3u8", "avi", "mov", "m4v", "ts")
     }
 }

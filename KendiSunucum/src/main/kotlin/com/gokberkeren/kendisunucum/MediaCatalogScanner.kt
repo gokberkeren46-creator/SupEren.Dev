@@ -73,9 +73,19 @@ sealed class PersonalCatalogItem {
 
 private data class RawDiscoveredFile(
     val name: String,
-    val path: String, // e.g. "Diziler/Breaking Bad/Season 1/S01E01.mkv"
+    val path: String, // e.g. "Breaking Bad/1.bolum.geo" or "Diziler/Dark/Sezon 1/2.bolum.geo"
     val url: String,
     val headers: Map<String, String>
+)
+
+private enum class CategoryFolderHint {
+    MOVIE, SERIES
+}
+
+private data class FolderContext(
+    val contentFolderName: String?,
+    val categoryHint: CategoryFolderHint?,
+    val folderSeasonNumber: Int?
 )
 
 class MediaCatalogScanner(
@@ -100,10 +110,21 @@ class MediaCatalogScanner(
         cachedConfigSig = ""
     }
 
+    private fun isVideoFile(name: String, allowedVideoExts: Set<String>): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext.isNotEmpty() && ext in allowedVideoExts
+    }
+
+    private fun isSubtitleFile(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in SUB_EXTS
+    }
+
     suspend fun getCatalog(forceRefresh: Boolean = false): List<PersonalCatalogItem> = withContext(Dispatchers.IO) {
         if (!prefs.isConfigured()) return@withContext emptyList()
 
-        val sig = "${prefs.effectiveMode()}|${prefs.serverUrl}|${prefs.driveApiKey}|${prefs.username}|${prefs.tmdbEnrichEnabled}"
+        val allowedExts = prefs.allVideoExtensions()
+        val sig = "${prefs.effectiveMode()}|${prefs.serverUrl}|${prefs.driveApiKey}|${prefs.username}|${prefs.tmdbEnrichEnabled}|${allowedExts.sorted().joinToString(",")}"
         val now = System.currentTimeMillis()
         mutex.withLock {
             if (!forceRefresh && sig == cachedConfigSig && cachedItems.isNotEmpty() && (now - cachedAtMs) < CACHE_TTL_MS) {
@@ -112,14 +133,13 @@ class MediaCatalogScanner(
         }
 
         val items = when (prefs.effectiveMode()) {
-            ServerMode.DRIVE -> scanGoogleDrive()
-            ServerMode.JSON -> scanJsonOrAppsScript()
-            ServerMode.WEBDAV_HTTP, ServerMode.AUTO -> scanWebDavOrHttpIndex()
+            ServerMode.DRIVE -> scanGoogleDrive(allowedExts)
+            ServerMode.JSON -> scanJsonOrAppsScript(allowedExts)
+            ServerMode.WEBDAV_HTTP, ServerMode.AUTO -> scanWebDavOrHttpIndex(allowedExts)
         }
 
         if (prefs.tmdbEnrichEnabled && items.isNotEmpty()) {
             coroutineScope {
-                // Enrich up to first 40 items in parallel batches for snappy home screen posters
                 items.take(40).map { item ->
                     async {
                         if (item.posterUrl.isNullOrBlank()) {
@@ -148,20 +168,20 @@ class MediaCatalogScanner(
     }
 
     // =========================================================================
-    // 1) GOOGLE DRIVE (API v3 with key OR zero-key public embeddedfolderview)
+    // 1) GOOGLE DRIVE (API v3 with key OR zero-key recursive embeddedfolderview)
     // =========================================================================
-    private fun scanGoogleDrive(): List<PersonalCatalogItem> {
+    private fun scanGoogleDrive(allowedExts: Set<String>): List<PersonalCatalogItem> {
         val folderId = extractDriveFolderId(prefs.serverUrl) ?: return emptyList()
         val apiKey = prefs.driveApiKey
 
-        val rawFiles = if (apiKey.isNotBlank()) {
-            val collected = ArrayList<RawDiscoveredFile>()
-            scanDriveApiFolderRecursive(folderId, apiKey, parentPath = "", depth = 0, out = collected)
-            collected
+        val rawFiles = ArrayList<RawDiscoveredFile>()
+        if (apiKey.isNotBlank()) {
+            scanDriveApiFolderRecursive(folderId, apiKey, parentPath = "", depth = 0, allowedExts = allowedExts, out = rawFiles)
         } else {
-            scanPublicDriveEmbeddedFolder(folderId)
+            val visited = HashSet<String>()
+            scanPublicDriveEmbeddedRecursive(folderId, parentPath = "", depth = 0, allowedExts = allowedExts, visited = visited, out = rawFiles)
         }
-        return groupRawFilesIntoCatalog(rawFiles)
+        return groupRawFilesIntoCatalog(rawFiles, allowedExts)
     }
 
     private fun extractDriveFolderId(input: String): String? {
@@ -180,9 +200,10 @@ class MediaCatalogScanner(
         apiKey: String,
         parentPath: String,
         depth: Int,
+        allowedExts: Set<String>,
         out: MutableList<RawDiscoveredFile>
     ) {
-        if (depth > 2 || out.size > 800) return
+        if (depth > 3 || out.size > 1000) return
         val q = URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
         val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name,mimeType)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&key=$apiKey"
         val body = httpGet(url, emptyMap()) ?: return
@@ -197,67 +218,58 @@ class MediaCatalogScanner(
 
             val relPath = if (parentPath.isEmpty()) name else "$parentPath/$name"
             if (mime == "application/vnd.google-apps.folder") {
-                scanDriveApiFolderRecursive(id, apiKey, relPath, depth + 1, out)
-            } else if (isVideoFile(name) || isSubtitleFile(name)) {
+                scanDriveApiFolderRecursive(id, apiKey, relPath, depth + 1, allowedExts, out)
+            } else if (isVideoFile(name, allowedExts) || isSubtitleFile(name)) {
                 val streamUrl = "https://www.googleapis.com/drive/v3/files/$id?alt=media&acknowledgeAbuse=true&key=$apiKey"
                 out.add(RawDiscoveredFile(name = name, path = relPath, url = streamUrl, headers = emptyMap()))
             }
         }
     }
 
-    private fun scanPublicDriveEmbeddedFolder(folderId: String): List<RawDiscoveredFile> {
+    private fun scanPublicDriveEmbeddedRecursive(
+        folderId: String,
+        parentPath: String,
+        depth: Int,
+        allowedExts: Set<String>,
+        visited: MutableSet<String>,
+        out: MutableList<RawDiscoveredFile>
+    ) {
+        if (depth > 3 || out.size > 1000 || !visited.add(folderId)) return
         val url = "https://drive.google.com/embeddedfolderview?id=$folderId#list"
-        val html = httpGet(url, emptyMap()) ?: return emptyList()
+        val html = httpGet(url, emptyMap()) ?: return
         val doc = Jsoup.parse(html)
-        val out = ArrayList<RawDiscoveredFile>()
 
-        val entries = doc.select("div.flip-entry")
-        for (entry in entries) {
+        for (entry in doc.select("div.flip-entry")) {
             val linkHref = entry.selectFirst("a[href]")?.attr("href").orEmpty()
             val title = entry.selectFirst("div.flip-entry-title")?.text()?.trim().orEmpty()
             if (title.isBlank()) continue
 
-            // Subfolder link?
+            val relPath = if (parentPath.isEmpty()) title else "$parentPath/$title"
             val subFolderId = Regex("""/folders/([a-zA-Z0-9_-]{15,})""").find(linkHref)?.groupValues?.get(1)
             if (subFolderId != null && subFolderId != folderId) {
-                val subUrl = "https://drive.google.com/embeddedfolderview?id=$subFolderId#list"
-                val subHtml = httpGet(subUrl, emptyMap())
-                if (subHtml != null) {
-                    val subDoc = Jsoup.parse(subHtml)
-                    for (subEntry in subDoc.select("div.flip-entry")) {
-                        val subHref = subEntry.selectFirst("a[href]")?.attr("href").orEmpty()
-                        val subTitle = subEntry.selectFirst("div.flip-entry-title")?.text()?.trim().orEmpty()
-                        val fileId = Regex("""/file/d/([a-zA-Z0-9_-]{15,})""").find(subHref)?.groupValues?.get(1)
-                        if (fileId != null && (isVideoFile(subTitle) || isSubtitleFile(subTitle))) {
-                            val dl = "https://drive.usercontent.google.com/download?id=$fileId&export=download&confirm=t"
-                            out.add(RawDiscoveredFile(subTitle, "$title/$subTitle", dl, emptyMap()))
-                        }
-                    }
-                }
+                scanPublicDriveEmbeddedRecursive(subFolderId, relPath, depth + 1, allowedExts, visited, out)
                 continue
             }
 
             val fileId = Regex("""/file/d/([a-zA-Z0-9_-]{15,})""").find(linkHref)?.groupValues?.get(1)
                 ?: entry.attr("id").removePrefix("entry-").takeIf { it.length >= 15 }
-            if (fileId != null && (isVideoFile(title) || isSubtitleFile(title))) {
+            if (fileId != null && (isVideoFile(title, allowedExts) || isSubtitleFile(title))) {
                 val dl = "https://drive.usercontent.google.com/download?id=$fileId&export=download&confirm=t"
-                out.add(RawDiscoveredFile(title, title, dl, emptyMap()))
+                out.add(RawDiscoveredFile(name = title, path = relPath, url = dl, headers = emptyMap()))
             }
         }
-        return out
     }
 
     // =========================================================================
     // 2) APPS SCRIPT BRIDGE OR CUSTOM JSON CATALOG
     // =========================================================================
-    private fun scanJsonOrAppsScript(): List<PersonalCatalogItem> {
+    private fun scanJsonOrAppsScript(allowedExts: Set<String>): List<PersonalCatalogItem> {
         val headers = buildAuthHeadersMap()
         val body = httpGet(prefs.serverUrl, headers) ?: return emptyList()
         val trimmed = body.trim()
 
         if (trimmed.startsWith("{")) {
             val obj = try { JSONObject(trimmed) } catch (_: Throwable) { return emptyList() }
-            // Apps Script DriveBridge format: { source: "SupEren-DriveBridge-v1", accessToken: "...", files: [...] }
             val bridgeFiles = obj.optJSONArray("files")
             if (bridgeFiles != null) {
                 val bearer = obj.optString("accessToken", "").trim()
@@ -269,7 +281,7 @@ class MediaCatalogScanner(
                     val name = f.optString("name", "")
                     val path = f.optString("path", name).ifBlank { name }
                     val directUrl = f.optString("url", "")
-                    if (name.isBlank() || (!isVideoFile(name) && !isSubtitleFile(name))) continue
+                    if (name.isBlank() || (!isVideoFile(name, allowedExts) && !isSubtitleFile(name))) continue
                     val finalUrl = when {
                         directUrl.startsWith("http") -> directUrl
                         id.isNotBlank() && bearer.isNotEmpty() ->
@@ -280,7 +292,7 @@ class MediaCatalogScanner(
                     }
                     rawList.add(RawDiscoveredFile(name = name, path = path, url = finalUrl, headers = fileHeaders))
                 }
-                return groupRawFilesIntoCatalog(rawList)
+                return groupRawFilesIntoCatalog(rawList, allowedExts)
             }
 
             val itemsArr = obj.optJSONArray("items") ?: obj.optJSONArray("catalog")
@@ -390,43 +402,42 @@ class MediaCatalogScanner(
     // =========================================================================
     // 3) WEBDAV (PROPFIND) & HTTP AUTOINDEX (HTML <a href>)
     // =========================================================================
-    private fun scanWebDavOrHttpIndex(): List<PersonalCatalogItem> {
+    private fun scanWebDavOrHttpIndex(allowedExts: Set<String>): List<PersonalCatalogItem> {
         val baseUrl = normalizeDirUrl(prefs.serverUrl)
         if (!baseUrl.startsWith("http")) return emptyList()
         val headers = buildAuthHeadersMap()
 
-        // If user pasted a direct single video link (.mp4/.mkv/.m3u8)
         val cleanPath = baseUrl.trimEnd('/').substringBefore('?')
-        if (isVideoFile(cleanPath)) {
+        if (isVideoFile(cleanPath, allowedExts)) {
             val fileName = decodeUrlSegment(cleanPath.substringAfterLast('/'))
             val raw = listOf(RawDiscoveredFile(fileName, fileName, baseUrl.trimEnd('/'), headers))
-            return groupRawFilesIntoCatalog(raw)
+            return groupRawFilesIntoCatalog(raw, allowedExts)
         }
 
         val collected = ArrayList<RawDiscoveredFile>()
         val visited = HashSet<String>()
-        scanHttpOrWebDavRecursive(baseUrl, parentPath = "", depth = 0, headers = headers, visited = visited, out = collected)
-        return groupRawFilesIntoCatalog(collected)
+        scanHttpOrWebDavRecursive(baseUrl, parentPath = "", depth = 0, allowedExts = allowedExts, headers = headers, visited = visited, out = collected)
+        return groupRawFilesIntoCatalog(collected, allowedExts)
     }
 
     private fun scanHttpOrWebDavRecursive(
         dirUrl: String,
         parentPath: String,
         depth: Int,
+        allowedExts: Set<String>,
         headers: Map<String, String>,
         visited: MutableSet<String>,
         out: MutableList<RawDiscoveredFile>
     ) {
-        if (depth > 2 || out.size > 800 || !visited.add(dirUrl)) return
+        if (depth > 3 || out.size > 1000 || !visited.add(dirUrl)) return
 
-        // First try WebDAV PROPFIND (Depth: 1); fall back to HTTP GET HTML autoindex
         val entries = tryPropfindDirectory(dirUrl, headers) ?: tryHtmlAutoindexDirectory(dirUrl, headers) ?: return
 
         for ((entryName, entryUrl, isDirectory) in entries) {
             val relPath = if (parentPath.isEmpty()) entryName else "$parentPath/$entryName"
             if (isDirectory) {
-                scanHttpOrWebDavRecursive(normalizeDirUrl(entryUrl), relPath, depth + 1, headers, visited, out)
-            } else if (isVideoFile(entryName) || isSubtitleFile(entryName)) {
+                scanHttpOrWebDavRecursive(normalizeDirUrl(entryUrl), relPath, depth + 1, allowedExts, headers, visited, out)
+            } else if (isVideoFile(entryName, allowedExts) || isSubtitleFile(entryName)) {
                 out.add(RawDiscoveredFile(name = entryName, path = relPath, url = entryUrl, headers = headers))
             }
         }
@@ -455,7 +466,7 @@ class MediaCatalogScanner(
                     if (href.isBlank()) continue
                     val resolvedUri = baseUri.resolve(href)
                     val itemPathNorm = resolvedUri.rawPath.trimEnd('/')
-                    if (itemPathNorm.equals(basePathNorm, ignoreCase = true)) continue // skip self directory
+                    if (itemPathNorm.equals(basePathNorm, ignoreCase = true)) continue
 
                     val isCollection = responseEl.selectFirst("collection, D|collection, d|collection") != null || href.endsWith("/")
                     val rawSegment = itemPathNorm.substringAfterLast('/')
@@ -484,7 +495,6 @@ class MediaCatalogScanner(
                 ) continue
 
                 val resolved = try { baseUri.resolve(rawHref) } catch (_: Throwable) { continue }
-                // Stay on same host & under dirUrl
                 if (!resolved.host.equals(baseUri.host, ignoreCase = true)) continue
                 if (!resolved.rawPath.startsWith(baseUri.rawPath)) continue
                 if (resolved.rawPath.trimEnd('/') == baseUri.rawPath.trimEnd('/')) continue
@@ -502,162 +512,305 @@ class MediaCatalogScanner(
     }
 
     // =========================================================================
-    // FILE GROUPING: MOVIES, SERIES (SxxExx / FOLDER), & ADJACENT SUBTITLES
+    // 4) SMART FOLDER-FIRST GROUPING (TMDB FROM FOLDER NAME + .geo EPISODES)
     // =========================================================================
-    private fun groupRawFilesIntoCatalog(rawFiles: List<RawDiscoveredFile>): List<PersonalCatalogItem> {
+    private data class PreparedVideoItem(
+        val raw: RawDiscoveredFile,
+        val folderCtx: FolderContext,
+        val mediaFile: MediaStreamFile
+    )
+
+    private fun groupRawFilesIntoCatalog(
+        rawFiles: List<RawDiscoveredFile>,
+        allowedExts: Set<String>
+    ): List<PersonalCatalogItem> {
         if (rawFiles.isEmpty()) return emptyList()
 
-        val videos = rawFiles.filter { isVideoFile(it.name) }
+        val videos = rawFiles.filter { isVideoFile(it.name, allowedExts) }
         val subtitles = rawFiles.filter { isSubtitleFile(it.name) }
         if (videos.isEmpty()) return emptyList()
 
-        // Index subtitles by parent directory for fast pairing
         val subsByDir = subtitles.groupBy { it.path.substringBeforeLast('/', "") }
+        val videosCountByDir = videos.groupingBy { it.path.substringBeforeLast('/', "") }.eachCount()
 
-        val movies = ArrayList<PersonalCatalogItem.Movie>()
-        val seriesBuckets = LinkedHashMap<String, MutableList<Pair<String, SeriesEpisodeEntry>>>()
-        val seriesYears = HashMap<String, Int?>()
+        val folderBuckets = LinkedHashMap<String, MutableList<PreparedVideoItem>>()
+        val looseRootVideos = ArrayList<PreparedVideoItem>()
 
-        for ((idx, vf) in videos.withIndex()) {
+        for (vf in videos) {
             val dir = vf.path.substringBeforeLast('/', "")
             val baseStem = vf.name.substringBeforeLast('.')
-            val matchedSubs = matchSubtitlesForVideo(baseStem, subsByDir[dir].orEmpty())
+            val singleVideoInDir = (videosCountByDir[dir] ?: 0) == 1
+            val matchedSubs = matchSubtitlesForVideo(baseStem, subsByDir[dir].orEmpty(), singleVideoInDir)
+            val folderCtx = analyzeFolderHierarchy(vf.path)
 
             val mediaFile = MediaStreamFile(
                 rawName = vf.name,
                 relativePath = vf.path,
                 streamUrl = vf.url,
                 headers = vf.headers,
-                qualityHint = inferQualityFromName(vf.name),
+                qualityHint = inferQualityFromName("${vf.path}/${vf.name}"),
                 subtitles = matchedSubs
             )
+            val prepared = PreparedVideoItem(vf, folderCtx, mediaFile)
 
-            val epParse = parseSeriesAndEpisode(vf.name, vf.path)
-            if (epParse != null) {
-                val (seriesTitle, yearHint, seasonNum, epNum) = epParse
-                val key = seriesTitle.lowercase(Locale.ROOT)
-                val bucket = seriesBuckets.getOrPut(key) { ArrayList() }
-                if (yearHint != null && seriesYears[key] == null) {
-                    seriesYears[key] = yearHint
+            if (folderCtx.contentFolderName != null) {
+                val key = folderCtx.contentFolderName.trim().lowercase(Locale.ROOT)
+                folderBuckets.getOrPut(key) { ArrayList() }.add(prepared)
+            } else {
+                looseRootVideos.add(prepared)
+            }
+        }
+
+        val seriesResult = ArrayList<PersonalCatalogItem.Series>()
+        val moviesResult = ArrayList<PersonalCatalogItem.Movie>()
+
+        // A) Folder-organized items: TMDB title ALWAYS comes strictly from the folder name!
+        for ((bIdx, entry) in folderBuckets.entries.withIndex()) {
+            val itemsInFolder = entry.value
+            val rawFolderName = itemsInFolder.first().folderCtx.contentFolderName!!
+            val (cleanFolderTitle, folderYear) = cleanFolderTitleAndYear(rawFolderName)
+
+            val hasSeriesCategory = itemsInFolder.any { it.folderCtx.categoryHint == CategoryFolderHint.SERIES }
+            val hasMovieCategory = itemsInFolder.all { it.folderCtx.categoryHint == CategoryFolderHint.MOVIE }
+            val hasSeasonSubfolder = itemsInFolder.any { it.folderCtx.folderSeasonNumber != null }
+            val anyExplicitEpisodeName = itemsInFolder.any { parseExplicitEpisodeFromFileName(it.raw.name) != null }
+            val multipleFiles = itemsInFolder.size >= 2
+
+            val isSeries = hasSeriesCategory || hasSeasonSubfolder || anyExplicitEpisodeName || (multipleFiles && !hasMovieCategory)
+
+            if (isSeries) {
+                val sortedRaw = itemsInFolder.sortedBy { naturalSortKey(it.raw.path) }
+                val epEntries = ArrayList<SeriesEpisodeEntry>(sortedRaw.size)
+                val usedPairs = HashSet<Pair<Int, Int>>()
+
+                for ((seqIdx, item) in sortedRaw.withIndex()) {
+                    val stem = item.raw.name.substringBeforeLast('.')
+                    val explicit = parseExplicitEpisodeFromFileName(item.raw.name)
+                    val pureNumericEp = Regex("""^0*(\d{1,3})$""").find(stem.trim())?.groupValues?.get(1)?.toIntOrNull()
+
+                    val seasonNum = explicit?.first ?: item.folderCtx.folderSeasonNumber ?: 1
+                    var epNum = explicit?.second ?: pureNumericEp ?: (seqIdx + 1)
+                    while (!usedPairs.add(seasonNum to epNum)) {
+                        epNum++
+                    }
+
+                    epEntries.add(
+                        SeriesEpisodeEntry(
+                            season = seasonNum,
+                            episode = epNum,
+                            title = "$epNum. Bölüm",
+                            media = item.mediaFile
+                        )
+                    )
                 }
-                bucket.add(
-                    seriesTitle to SeriesEpisodeEntry(
-                        season = seasonNum,
-                        episode = epNum,
-                        title = "S${seasonNum} B${epNum} • ${cleanEpisodeSubtitle(baseStem)}",
-                        media = mediaFile
+
+                val finalEpisodes = epEntries.sortedWith(compareBy({ it.season }, { it.episode }))
+                val multiSeason = finalEpisodes.map { it.season }.distinct().size > 1
+                val labeledEpisodes = if (multiSeason) {
+                    finalEpisodes.map { it.copy(title = "Sezon ${it.season} • ${it.episode}. Bölüm") }
+                } else {
+                    finalEpisodes
+                }
+
+                seriesResult.add(
+                    PersonalCatalogItem.Series(
+                        id = "folder_series_${bIdx}_${entry.key.hashCode()}",
+                        cleanTitle = cleanFolderTitle,
+                        yearHint = folderYear,
+                        episodes = labeledEpisodes
                     )
                 )
             } else {
-                val (cleanMovieTitle, yearHint) = cleanMediaTitleAndYear(baseStem)
-                movies.add(
+                // Single-file Movie folder (e.g. "Inception (2010)/film.geo")
+                val primary = itemsInFolder.first()
+                moviesResult.add(
                     PersonalCatalogItem.Movie(
-                        id = "movie_${idx}_${vf.url.hashCode()}",
-                        cleanTitle = cleanMovieTitle,
-                        yearHint = yearHint,
-                        media = mediaFile
+                        id = "folder_movie_${bIdx}_${entry.key.hashCode()}",
+                        cleanTitle = cleanFolderTitle,
+                        yearHint = folderYear,
+                        media = primary.mediaFile
                     )
                 )
             }
         }
 
-        val seriesList = seriesBuckets.entries.mapIndexed { sIdx, (key, pairs) ->
-            val displayTitle = pairs.first().first
-            val sortedEps = pairs.map { it.second }
-                .sortedWith(compareBy({ it.season }, { it.episode }))
-            PersonalCatalogItem.Series(
-                id = "series_${sIdx}_${key.hashCode()}",
-                cleanTitle = displayTitle,
-                yearHint = seriesYears[key],
-                episodes = sortedEps
+        // B) Fallback for loose files placed directly in root without a content folder
+        val looseSeriesBuckets = LinkedHashMap<String, MutableList<Pair<String, SeriesEpisodeEntry>>>()
+        val looseSeriesYears = HashMap<String, Int?>()
+
+        for ((lIdx, item) in looseRootVideos.withIndex()) {
+            val stem = item.raw.name.substringBeforeLast('.')
+            val explicit = parseExplicitEpisodeFromFileName(item.raw.name)
+            if (explicit != null) {
+                val (seasonNum, epNum, matchStartIdx) = explicit
+                val prefix = if (matchStartIdx > 1) stem.substring(0, matchStartIdx) else stem
+                val (seriesTitle, yr) = cleanMediaTitleAndYear(prefix)
+                val key = seriesTitle.lowercase(Locale.ROOT)
+                if (yr != null && looseSeriesYears[key] == null) looseSeriesYears[key] = yr
+                looseSeriesBuckets.getOrPut(key) { ArrayList() }.add(
+                    seriesTitle to SeriesEpisodeEntry(
+                        season = seasonNum,
+                        episode = epNum,
+                        title = "$epNum. Bölüm",
+                        media = item.mediaFile
+                    )
+                )
+            } else {
+                val (movieTitle, yr) = cleanMediaTitleAndYear(stem)
+                moviesResult.add(
+                    PersonalCatalogItem.Movie(
+                        id = "root_movie_${lIdx}_${item.raw.url.hashCode()}",
+                        cleanTitle = movieTitle,
+                        yearHint = yr,
+                        media = item.mediaFile
+                    )
+                )
+            }
+        }
+
+        for ((sIdx, entry) in looseSeriesBuckets.entries.withIndex()) {
+            val title = entry.value.first().first
+            val eps = entry.value.map { it.second }.sortedWith(compareBy({ it.season }, { it.episode }))
+            seriesResult.add(
+                PersonalCatalogItem.Series(
+                    id = "root_series_${sIdx}_${entry.key.hashCode()}",
+                    cleanTitle = title,
+                    yearHint = looseSeriesYears[entry.key],
+                    episodes = eps
+                )
             )
         }
 
-        return seriesList + movies
+        return seriesResult + moviesResult
     }
 
-    private fun matchSubtitlesForVideo(videoStem: String, dirSubs: List<RawDiscoveredFile>): List<SubtitleTrack> {
+    /**
+     * Extracts content folder name (used exclusively for TMDB lookup!), optional category wrapper
+     * ("Filmler"/"Diziler"), and optional season subfolder ("Sezon 1"/"Season 2").
+     */
+    private fun analyzeFolderHierarchy(fullPath: String): FolderContext {
+        val segments = fullPath.split('/').map { it.trim() }.filter { it.isNotEmpty() }
+        if (segments.size < 2) {
+            return FolderContext(contentFolderName = null, categoryHint = null, folderSeasonNumber = null)
+        }
+        val dirs = segments.dropLast(1).toMutableList()
+
+        var categoryHint: CategoryFolderHint? = null
+        val firstLower = dirs.first().lowercase(Locale.ROOT)
+        if (firstLower in MOVIE_WRAPPER_FOLDERS && dirs.size >= 2) {
+            categoryHint = CategoryFolderHint.MOVIE
+            dirs.removeAt(0)
+        } else if (firstLower in SERIES_WRAPPER_FOLDERS && dirs.size >= 2) {
+            categoryHint = CategoryFolderHint.SERIES
+            dirs.removeAt(0)
+        }
+
+        var seasonNum: Int? = null
+        if (dirs.size >= 2) {
+            val lastDir = dirs.last()
+            val sMatch = SEASON_FOLDER_REGEX.find(lastDir)
+            if (sMatch != null) {
+                val numStr = sMatch.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
+                seasonNum = numStr?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                dirs.removeAt(dirs.lastIndex)
+            }
+        }
+
+        val contentFolder = dirs.lastOrNull()?.takeIf { it.isNotBlank() }
+        return FolderContext(
+            contentFolderName = contentFolder,
+            categoryHint = categoryHint,
+            folderSeasonNumber = seasonNum
+        )
+    }
+
+    /**
+     * Parses Turkish & international episode markers from filenames like:
+     * `1.bolum.geo`, `1.bölüm.geo`, `02_bolum.geo`, `bolum.3.geo`, `bölüm 4.geo`,
+     * `2.sezon.5.bolum.geo`, `S01E02.geo`, `S1B3.geo`, `1x04.geo`, `ep5.geo`, `e06.geo`.
+     * Returns Triple(seasonOrNull, episodeNumber, matchStartIndex).
+     */
+    private fun parseExplicitEpisodeFromFileName(fileName: String): Triple<Int?, Int, Int>? {
+        val stem = fileName.substringBeforeLast('.')
+
+        // 1) Season + Episode: S01E02, S1B2, 2.sezon.5.bolum, 1x02
+        Regex("""(?i)\bS(\d{1,2})[\s._-]*[EB](\d{1,3})\b""").find(stem)?.let { m ->
+            return Triple(m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toIntOrNull() ?: 1, m.range.first)
+        }
+        Regex("""(?i)(\d{1,2})[\s._-]*sezon[\s._-]*(\d{1,3})[\s._-]*b[öo]l[üu]m""").find(stem)?.let { m ->
+            return Triple(m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toIntOrNull() ?: 1, m.range.first)
+        }
+        Regex("""(?i)\b(\d{1,2})x(\d{1,3})\b""").find(stem)?.let { m ->
+            return Triple(m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toIntOrNull() ?: 1, m.range.first)
+        }
+
+        // 2) Turkish "1.bolum", "01.bölüm", "1_bolum", "1-bolum", "1 bolum"
+        Regex("""(?i)(?:^|[\s._-])0*(\d{1,3})[\s._-]*b[öo]l[üu]m\b""").find(stem)?.let { m ->
+            return Triple(null, m.groupValues[1].toIntOrNull() ?: 1, m.range.first)
+        }
+        // 3) Turkish/English "bolum 1", "bolum.1", "bölüm_2", "episode 3", "ep.4", "ep4", "e05", "b05"
+        Regex("""(?i)(?:^|[\s._-])(?:b[öo]l[üu]m|episode|ep|blm)[\s._-]*0*(\d{1,3})\b""").find(stem)?.let { m ->
+            return Triple(null, m.groupValues[1].toIntOrNull() ?: 1, m.range.first)
+        }
+        Regex("""(?i)^[eb]0*(\d{1,3})$""").find(stem.trim())?.let { m ->
+            return Triple(null, m.groupValues[1].toIntOrNull() ?: 1, m.range.first)
+        }
+
+        return null
+    }
+
+    private fun cleanFolderTitleAndYear(folderName: String): Pair<String, Int?> {
+        val yearInParens = Regex("""[\(\[]\s*((?:19|20)\d{2})\s*[\)\]]""").find(folderName)?.groupValues?.get(1)?.toIntOrNull()
+        var t = folderName
+            .replace(Regex("""[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]"""), " ")
+            .replace('_', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('-', ':', '|')
+
+        if (yearInParens != null) {
+            return (t.ifBlank { folderName.trim() }) to yearInParens
+        }
+        // Check trailing year like "Inception 2010" or "Inception.2010"
+        val dotted = t.replace('.', ' ')
+        val trailingYear = Regex("""^(.*?\S)\s+((?:19|20)\d{2})$""").find(dotted)
+        if (trailingYear != null && trailingYear.groupValues[1].length >= 2) {
+            return trailingYear.groupValues[1].trim().trim('-', '.') to trailingYear.groupValues[2].toIntOrNull()
+        }
+        return (t.ifBlank { folderName.trim() }) to null
+    }
+
+    private fun naturalSortKey(s: String): String {
+        return Regex("""\d+""").replace(s.lowercase(Locale.ROOT)) { m ->
+            m.value.padStart(6, '0')
+        }
+    }
+
+    private fun matchSubtitlesForVideo(
+        videoStem: String,
+        dirSubs: List<RawDiscoveredFile>,
+        singleVideoInDir: Boolean
+    ): List<SubtitleTrack> {
         if (dirSubs.isEmpty()) return emptyList()
         val normVideo = videoStem.lowercase(Locale.ROOT)
         return dirSubs.mapNotNull { sub ->
             val subStem = sub.name.substringBeforeLast('.').lowercase(Locale.ROOT)
-            if (subStem == normVideo || subStem.startsWith("$normVideo.") || subStem.startsWith("${normVideo}_") ||
-                (dirSubs.size == 1 && subStem.length >= 2)
-            ) {
-                val suffix = subStem.removePrefix(normVideo).trim('.', '_', '-', ' ')
+            val stemMatches = subStem == normVideo ||
+                subStem.startsWith("$normVideo.") ||
+                subStem.startsWith("${normVideo}_") ||
+                subStem.startsWith("$normVideo-")
+            // In a single-video movie folder (e.g. "Inception/film.geo" + "Inception/turkce.srt"), pair automatically!
+            if (stemMatches || singleVideoInDir) {
+                val hint = if (stemMatches) subStem.removePrefix(normVideo).trim('.', '_', '-', ' ') else subStem
                 val lang = when {
-                    suffix.contains("tr") || suffix.contains("tur") -> "Türkçe"
-                    suffix.contains("en") || suffix.contains("eng") -> "English"
-                    suffix.isNotBlank() -> suffix.uppercase(Locale.ROOT)
-                    else -> "Türkçe / Harici"
+                    hint.contains("tr") || hint.contains("tur") || hint.contains("türk") -> "Türkçe"
+                    hint.contains("en") || hint.contains("eng") -> "English"
+                    hint.isNotBlank() && stemMatches -> hint.uppercase(Locale.ROOT)
+                    else -> "Türkçe"
                 }
                 SubtitleTrack(langLabel = lang, url = sub.url, headers = sub.headers)
             } else null
         }
-    }
-
-    private data class EpisodeMatch(
-        val seriesTitle: String,
-        val yearHint: Int?,
-        val season: Int,
-        val episode: Int
-    )
-
-    private fun parseSeriesAndEpisode(fileName: String, fullPath: String): EpisodeMatch? {
-        val stem = fileName.substringBeforeLast('.')
-        // 1) Standard S01E02 / s1e2 / S01.E02 / S01_B02
-        val sxe = Regex("""(?i)\bS(\d{1,2})[\s._-]*[EB](\d{1,3})\b""").find(stem)
-            ?: Regex("""(?i)\b(\d{1,2})x(\d{1,3})\b""").find(stem)
-            ?: Regex("""(?i)(\d{1,2})\.\s*Sezon\s*(\d{1,3})\.\s*B[öo]l[üu]m""").find(stem)
-
-        val pathSegments = fullPath.split('/').filter { it.isNotBlank() }
-
-        if (sxe != null) {
-            val season = sxe.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 1
-            val episode = sxe.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
-            val prefixInFile = stem.substring(0, sxe.range.first)
-            val (fromFile, yr1) = cleanMediaTitleAndYear(prefixInFile)
-            if (fromFile.length >= 2) {
-                return EpisodeMatch(fromFile, yr1, season, episode)
-            }
-            // Fallback to parent folder name (skipping "Season X / Sezon X")
-            val seriesFolder = findSeriesFolderName(pathSegments)
-            if (seriesFolder != null) {
-                val (fromFolder, yr2) = cleanMediaTitleAndYear(seriesFolder)
-                if (fromFolder.length >= 2) return EpisodeMatch(fromFolder, yr2, season, episode)
-            }
-        }
-
-        // 2) Inside a "Season X / Sezon X" folder with "Episode 02 / Bölüm 2 / E02 / 02.mkv"
-        if (pathSegments.size >= 2) {
-            val parentFolder = pathSegments[pathSegments.size - 2]
-            val seasonFolderMatch = Regex("""(?i)(?:season|sezon|s)\s*(\d{1,2})""").find(parentFolder)
-            if (seasonFolderMatch != null && pathSegments.size >= 3) {
-                val season = seasonFolderMatch.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 1
-                val epNum = Regex("""(?i)(?:[eb]|ep|episode|b[öo]l[üu]m)\s*(\d{1,3})""").find(stem)?.groupValues?.get(1)?.toIntOrNull()
-                    ?: Regex("""^(\d{1,3})\b""").find(stem.trim())?.groupValues?.get(1)?.toIntOrNull()
-                if (epNum != null) {
-                    val seriesFolder = pathSegments[pathSegments.size - 3]
-                    val (cleanSeries, yr) = cleanMediaTitleAndYear(seriesFolder)
-                    if (cleanSeries.length >= 2) {
-                        return EpisodeMatch(cleanSeries, yr, season, epNum)
-                    }
-                }
-            }
-        }
-
-        return null
-    }
-
-    private fun findSeriesFolderName(segments: List<String>): String? {
-        if (segments.size < 2) return null
-        for (i in (segments.size - 2) downTo 0) {
-            val seg = segments[i]
-            if (Regex("""(?i)^(season|sezon)\s*\d+$""").matches(seg.trim())) continue
-            if (Regex("""(?i)^(diziler|series|tv|shows|filmler|movies)$""").matches(seg.trim())) continue
-            return seg
-        }
-        return null
     }
 
     private fun cleanMediaTitleAndYear(raw: String): Pair<String, Int?> {
@@ -676,19 +829,13 @@ class MediaCatalogScanner(
         return (if (finalTitle.length >= 2) finalTitle else raw.trim()) to year
     }
 
-    private fun cleanEpisodeSubtitle(stem: String): String {
-        val cleaned = TECH_NOISE_REGEX.replace(stem.replace('.', ' ').replace('_', ' '), " ")
-            .replace(Regex("""\s+"""), " ").trim()
-        return cleaned.take(48).ifBlank { stem }
-    }
-
     private fun inferQualityFromName(name: String): Int {
         val lower = name.lowercase(Locale.ROOT)
         return when {
             lower.contains("2160p") || lower.contains("4k") || lower.contains("uhd") -> 2160
             lower.contains("1440p") || lower.contains("2k") -> 1440
             lower.contains("1080p") || lower.contains("fhd") -> 1080
-            lower.contains("720p") || lower.contains("hd") -> 720
+            lower.contains("720p") -> 720
             lower.contains("480p") -> 480
             else -> 1080
         }
@@ -726,20 +873,14 @@ class MediaCatalogScanner(
 
     companion object {
         private const val CACHE_TTL_MS = 5 * 60_000L
-        private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "m3u8", "avi", "mov", "m4v", "ts")
         private val SUB_EXTS = setOf("srt", "vtt", "ass", "ssa")
+        private val MOVIE_WRAPPER_FOLDERS = setOf("filmler", "film", "movies", "movie")
+        private val SERIES_WRAPPER_FOLDERS = setOf("diziler", "dizi", "series", "tv", "shows", "anime", "animeler")
+        private val SEASON_FOLDER_REGEX = Regex(
+            """(?i)^(?:(?:season|sezon|s)[\s._-]*0*(\d{1,2})|0*(\d{1,2})[\s._-]*\.?[\s._-]*sezon)$"""
+        )
         private val TECH_NOISE_REGEX = Regex(
             """(?i)\b(2160p|1080p|720p|480p|4k|uhd|hdr|dv|web-dl|webrip|bluray|brrip|hdrip|x264|x265|h264|h265|hevc|10bit|aac|ac3|eac3|dts|atmos|dual|tr|eng|turkce|dublaj|altyazili)\b.*$"""
         )
-
-        fun isVideoFile(name: String): Boolean {
-            val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            return ext in VIDEO_EXTS
-        }
-
-        fun isSubtitleFile(name: String): Boolean {
-            val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            return ext in SUB_EXTS
-        }
     }
 }

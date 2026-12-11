@@ -649,7 +649,7 @@ class MediaCatalogScanner(
                 if (yr != null && looseSeriesYears[key] == null) looseSeriesYears[key] = yr
                 looseSeriesBuckets.getOrPut(key) { ArrayList() }.add(
                     seriesTitle to SeriesEpisodeEntry(
-                        season = seasonNum,
+                        season = seasonNum ?: 1,
                         episode = epNum,
                         title = "$epNum. Bölüm",
                         media = item.mediaFile

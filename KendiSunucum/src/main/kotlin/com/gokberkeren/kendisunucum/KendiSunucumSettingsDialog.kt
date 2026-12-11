@@ -47,7 +47,7 @@ object KendiSunucumSettingsDialog {
         }
 
         card.addView(TextView(activity).apply {
-            text = "☁️ Kendi Sunucum v2 — Ayarlar"
+            text = "☁️ Depo.Ren — Ayarlar"
             textSize = 18f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(Color.WHITE)
@@ -88,12 +88,12 @@ object KendiSunucumSettingsDialog {
         }
         card.addView(modeRow)
 
-        // URL input
-        card.addView(makeLabel(activity, "Sunucu / Google Drive Klasör URL veya ID", d))
+        // URL or short code input
+        card.addView(makeLabel(activity, "Özel Kısa Kod veya Google Drive / Sunucu URL", d))
         val etUrl = makeInput(
             activity,
             prefs.serverUrl,
-            "https://drive.google.com/drive/folders/... veya http://192.168.1.10:8080/",
+            "Özel kısa kodunuz veya https://drive.google.com/drive/folders/...",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
             d
         )
@@ -211,7 +211,8 @@ object KendiSunucumSettingsDialog {
                     tvStatus.text = "⚠️ Video bulunamadı. Klasör paylaşımını, uzantıyı (.${prefs.customVideoExtensions}) veya şifreyi kontrol edin."
                 } else {
                     tvStatus.setTextColor(Color.parseColor("#34D399"))
-                    tvStatus.text = "✓ Başarılı: $movies Film, ${series.size} Dizi ($totalEps Bölüm) hazır!"
+                    val prefix = if (prefs.isShortCodeMatched()) "✓ Özel Kısa Kod Bağlandı" else "✓ Başarılı"
+                    tvStatus.text = "$prefix: $movies Film, ${series.size} Dizi ($totalEps Bölüm) hazır!"
                 }
             }
         }

@@ -58,8 +58,19 @@ class KendiSunucumPrefs(context: Context) {
         }
 
     var serverDisplayName: String
-        get() = sp.getString(KEY_DISPLAY_NAME, "Kendi Sunucum")?.trim().takeUnless { it.isNullOrBlank() } ?: "Kendi Sunucum"
-        set(value) = sp.edit().putString(KEY_DISPLAY_NAME, value.trim().ifBlank { "Kendi Sunucum" }).apply()
+        get() {
+            val saved = sp.getString(KEY_DISPLAY_NAME, DEFAULT_DISPLAY_NAME)?.trim().orEmpty()
+            return if (saved.isBlank() || saved == "Kendi Sunucum") DEFAULT_DISPLAY_NAME else saved
+        }
+        set(value) = sp.edit().putString(KEY_DISPLAY_NAME, value.trim().ifBlank { DEFAULT_DISPLAY_NAME }).apply()
+
+    /** Decrypts private short code in memory if matched; otherwise returns raw serverUrl. */
+    fun resolvedServerUrl(): String {
+        val raw = serverUrl
+        return ShortCodeVault.tryResolve(raw) ?: raw
+    }
+
+    fun isShortCodeMatched(): Boolean = ShortCodeVault.tryResolve(serverUrl) != null
 
     fun allVideoExtensions(): Set<String> {
         val custom = customVideoExtensions
@@ -69,11 +80,11 @@ class KendiSunucumPrefs(context: Context) {
         return STANDARD_VIDEO_EXTS + custom
     }
 
-    fun isConfigured(): Boolean = serverUrl.isNotBlank()
+    fun isConfigured(): Boolean = resolvedServerUrl().isNotBlank()
 
     fun effectiveMode(): ServerMode {
         if (serverMode != ServerMode.AUTO) return serverMode
-        val u = serverUrl.lowercase(Locale.ROOT)
+        val u = resolvedServerUrl().lowercase(Locale.ROOT)
         return when {
             u.contains("script.google.com") || u.contains("script.googleusercontent.com") || u.endsWith(".json") -> ServerMode.JSON
             u.contains("drive.google.com") || (!u.startsWith("http") && u.length in 18..64 && u.all { it.isLetterOrDigit() || it == '-' || it == '_' }) -> ServerMode.DRIVE
@@ -99,6 +110,7 @@ class KendiSunucumPrefs(context: Context) {
         private const val KEY_CUSTOM_EXTS = "custom_video_exts"
         private const val KEY_DISPLAY_NAME = "display_name"
         private const val DEFAULT_CUSTOM_EXT = "geo"
+        private const val DEFAULT_DISPLAY_NAME = "Depo.Ren"
         val STANDARD_VIDEO_EXTS = setOf("mp4", "mkv", "webm", "m3u8", "avi", "mov", "m4v", "ts")
     }
 }

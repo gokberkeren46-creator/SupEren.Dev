@@ -29,8 +29,8 @@ class KendiSunucumProvider(
     private val enricher: TmdbPosterEnricher
 ) : MainAPI() {
 
-    override var mainUrl: String = "https://kendisunucum.local"
-    override var name: String = "Kendi Sunucum"
+    override var mainUrl: String = "https://deporen.local"
+    override var name: String = "Depo.Ren"
     override val hasMainPage: Boolean = true
     override var lang: String = "tr"
     override val supportedTypes: Set<TvType> = setOf(TvType.Movie, TvType.TvSeries)
@@ -46,7 +46,7 @@ class KendiSunucumProvider(
                 fix = false
             )
             return newHomePageResponse(
-                listOf(HomePageList("Kendi Sunucum — Kurulum", listOf(setupCard))),
+                listOf(HomePageList("Depo.Ren — Kurulum", listOf(setupCard))),
                 hasNext = false
             )
         }
@@ -60,17 +60,15 @@ class KendiSunucumProvider(
                 fix = false
             )
             return newHomePageResponse(
-                listOf(HomePageList("Kendi Sunucum", listOf(emptyCard))),
+                listOf(HomePageList("Depo.Ren", listOf(emptyCard))),
                 hasNext = false
             )
         }
 
-        val allCards = catalog.map { toSearchResponse(it) }
         val movieCards = catalog.filterIsInstance<PersonalCatalogItem.Movie>().map { toSearchResponse(it) }
         val seriesCards = catalog.filterIsInstance<PersonalCatalogItem.Series>().map { toSearchResponse(it) }
 
         val rows = ArrayList<HomePageList>()
-        rows.add(HomePageList("📂 Tüm Arşivim (${allCards.size})", allCards))
         if (movieCards.isNotEmpty()) {
             rows.add(HomePageList("🎬 Filmlerim (${movieCards.size})", movieCards))
         }
@@ -93,13 +91,13 @@ class KendiSunucumProvider(
     override suspend fun load(url: String): LoadResponse? {
         if (url == SETUP_ITEM_URL || !prefs.isConfigured()) {
             return newMovieLoadResponse(
-                name = "Kendi Sunucum — Kurulum Rehberi",
+                name = "Depo.Ren — Kurulum Rehberi",
                 url = SETUP_ITEM_URL,
                 type = TvType.Movie,
                 dataUrl = ""
             ) {
-                this.plot = "CloudStream > Ayarlar > Eklentiler > Kendi Sunucum yanındaki dişli (⚙️) ikonuna tıklayarak:\n\n" +
-                    "1) Google Drive: Paylaşılan klasör linkinizi (+ isteğe bağlı Drive API Key) veya 1 dakikalık Google Apps Script Web App adresinizi girin.\n" +
+                this.plot = "CloudStream > Ayarlar > Eklentiler > Depo.Ren yanındaki dişli (⚙️) ikonuna tıklayarak:\n\n" +
+                    "1) Hızlı Kısa Kod veya Google Drive: Özel kısa kodunuzu, paylaşılan Drive klasör linkinizi (+ isteğe bağlı API Key) veya Google Apps Script Web App adresinizi girin.\n" +
                     "2) WebDAV / HTTP Sunucu: PC, NAS (Synology/QNAP), Nextcloud, Nginx/Caddy veya rclone serve adresinizi (+ varsa kullanıcı adı/şifre) girin.\n" +
                     "3) JSON Katalog: Kendi JSON liste adresinizi girin.\n\n" +
                     "Dosya & Klasör Düzeni: Her içeriği kendi klasörüne koyun (örn. 'Inception (2010)/film.geo' veya 'Breaking Bad/1.bolum.geo'). TMDB poster ve özet doğrudan KLASÖR ADINDAN okunur; .geo (ve .mp4/.mkv) uzantılı videolar ile yanındaki .srt/.vtt altyazılar tıklandığı anda doğrudan oynatılır."
@@ -179,7 +177,7 @@ class KendiSunucumProvider(
         val streamUrl = obj.optString("url", "").trim()
         if (!streamUrl.startsWith("http")) return false
 
-        val rawName = obj.optString("name", "Kendi Sunucum")
+        val rawName = obj.optString("name", "Depo.Ren")
         val quality = obj.optInt("quality", 1080)
         val headersMap = parseHeadersJson(obj.optJSONObject("headers"))
 
@@ -285,6 +283,6 @@ class KendiSunucumProvider(
     }
 
     companion object {
-        private const val SETUP_ITEM_URL = "https://kendisunucum.local/setup"
+        private const val SETUP_ITEM_URL = "https://deporen.local/setup"
     }
 }

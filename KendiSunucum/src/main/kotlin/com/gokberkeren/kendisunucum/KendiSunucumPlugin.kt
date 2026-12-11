@@ -34,7 +34,7 @@ class KendiSunucumPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Kendi Sunucum v1 loaded")
+        Log.i(TAG, "Depo.Ren v3 loaded")
     }
 
     override fun beforeUnload() {
@@ -42,7 +42,7 @@ class KendiSunucumPlugin : Plugin() {
         scannerRef = null
         enricherRef?.clear()
         enricherRef = null
-        Log.i(TAG, "Kendi Sunucum unloaded")
+        Log.i(TAG, "Depo.Ren unloaded")
     }
 
     companion object {

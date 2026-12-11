@@ -39,6 +39,28 @@ class TmdbPosterEnricher {
         reflected ?: FALLBACK_CS_TMDB_KEY
     }
 
+    private fun buildCandidateQueries(cleanTitle: String): List<String> {
+        val out = LinkedHashSet<String>()
+        val withoutParens = cleanTitle.replace(Regex("""\(.*?\)"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (withoutParens.length >= 2) {
+            for (sep in listOf(" - ", " / ", " | ", " : ")) {
+                if (withoutParens.contains(sep)) {
+                    withoutParens.split(sep).map { it.trim() }.filter { it.length >= 2 }.forEach { out.add(it) }
+                }
+            }
+            out.add(withoutParens)
+        }
+        // Extract parenthetical original title e.g. "Suç Çetesi (Gangster Squad)" -> "Gangster Squad"
+        Regex("""\(([^)]{2,60})\)""").findAll(cleanTitle).forEach { m ->
+            val inside = m.groupValues[1].trim()
+            if (inside.length >= 2 && !(inside.length == 4 && inside.all(Char::isDigit))) {
+                out.add(inside)
+            }
+        }
+        out.add(cleanTitle.trim())
+        return out.filter { it.length >= 2 }.take(4)
+    }
+
     suspend fun enrich(cleanTitle: String, yearHint: Int?, isSeries: Boolean): EnrichedTmdbInfo? =
         withContext(Dispatchers.IO) {
             val trimmed = cleanTitle.trim()
@@ -47,47 +69,66 @@ class TmdbPosterEnricher {
             cache[key]?.let { return@withContext if (it === EMPTY) null else it }
 
             val ep = if (isSeries) "tv" else "movie"
-            val enc = URLEncoder.encode(trimmed, "UTF-8")
+            val candidates = buildCandidateQueries(trimmed)
 
-            for (lang in listOf("tr-TR", "en-US")) {
-                val url = "https://api.themoviedb.org/3/search/$ep?api_key=$tmdbApiKey&language=$lang&query=$enc&page=1"
-                try {
-                    http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use
-                        val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use
-                        if (arr.length() == 0) return@use
+            for (q in candidates) {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                for (lang in listOf("tr-TR", "en-US")) {
+                    val url = "https://api.themoviedb.org/3/search/$ep?api_key=$tmdbApiKey&language=$lang&query=$enc&page=1"
+                    try {
+                        http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use
+                            val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use
+                            if (arr.length() == 0) return@use
 
-                        var chosen: JSONObject? = null
-                        if (yearHint != null) {
-                            for (i in 0 until minOf(arr.length(), 6)) {
-                                val o = arr.optJSONObject(i) ?: continue
-                                val d = if (isSeries) o.optString("first_air_date") else o.optString("release_date")
-                                val y = d.take(4).toIntOrNull()
-                                if (y != null && kotlin.math.abs(y - yearHint) <= 1) {
-                                    chosen = o
-                                    break
+                            var chosen: JSONObject? = null
+                            if (yearHint != null) {
+                                for (i in 0 until minOf(arr.length(), 6)) {
+                                    val o = arr.optJSONObject(i) ?: continue
+                                    val d = if (isSeries) o.optString("first_air_date") else o.optString("release_date")
+                                    val y = d.take(4).toIntOrNull()
+                                    if (y != null && kotlin.math.abs(y - yearHint) <= 1) {
+                                        chosen = o
+                                        break
+                                    }
                                 }
                             }
-                        }
-                        if (chosen == null) chosen = arr.optJSONObject(0)
-                        if (chosen != null) {
-                            val posterPath = chosen.optString("poster_path", "").takeIf { it.startsWith("/") }
-                            val backdropPath = chosen.optString("backdrop_path", "").takeIf { it.startsWith("/") }
-                            val dateStr = if (isSeries) chosen.optString("first_air_date") else chosen.optString("release_date")
-                            val yr = dateStr.take(4).toIntOrNull() ?: yearHint
-                            val plot = chosen.optString("overview", "").takeIf { it.isNotBlank() }
+                            if (chosen == null) chosen = arr.optJSONObject(0)
+                            if (chosen != null) {
+                                val tmdbId = chosen.optInt("id", 0)
+                                var posterPath = chosen.optString("poster_path", "").takeIf { it.startsWith("/") }
+                                var backdropPath = chosen.optString("backdrop_path", "").takeIf { it.startsWith("/") }
+                                var plot = chosen.optString("overview", "").takeIf { it.isNotBlank() }
+                                val dateStr = if (isSeries) chosen.optString("first_air_date") else chosen.optString("release_date")
+                                val yr = dateStr.take(4).toIntOrNull() ?: yearHint
 
-                            val info = EnrichedTmdbInfo(
-                                posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
-                                backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
-                                year = yr,
-                                overview = plot
-                            )
-                            cache[key] = info
-                            return@withContext info
+                                // If matched via en-US fallback, try pulling Turkish overview/poster from tr-TR detail
+                                if (lang == "en-US" && tmdbId > 0) {
+                                    try {
+                                        val trUrl = "https://api.themoviedb.org/3/$ep/$tmdbId?api_key=$tmdbApiKey&language=tr-TR"
+                                        http.newCall(Request.Builder().url(trUrl).get().build()).execute().use { trResp ->
+                                            if (trResp.isSuccessful) {
+                                                val trObj = JSONObject(trResp.body?.string().orEmpty())
+                                                trObj.optString("overview", "").takeIf { it.isNotBlank() }?.let { plot = it }
+                                                trObj.optString("poster_path", "").takeIf { it.startsWith("/") }?.let { posterPath = it }
+                                                trObj.optString("backdrop_path", "").takeIf { it.startsWith("/") }?.let { backdropPath = it }
+                                            }
+                                        }
+                                    } catch (_: Throwable) {}
+                                }
+
+                                val info = EnrichedTmdbInfo(
+                                    posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
+                                    backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
+                                    year = yr,
+                                    overview = plot
+                                )
+                                cache[key] = info
+                                return@withContext info
+                            }
                         }
+                    } catch (_: Throwable) {
                     }
-                } catch (_: Throwable) {
                 }
             }
 

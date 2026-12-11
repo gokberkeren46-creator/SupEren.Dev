@@ -124,7 +124,8 @@ class MediaCatalogScanner(
         if (!prefs.isConfigured()) return@withContext emptyList()
 
         val allowedExts = prefs.allVideoExtensions()
-        val sig = "${prefs.effectiveMode()}|${prefs.serverUrl}|${prefs.driveApiKey}|${prefs.username}|${prefs.tmdbEnrichEnabled}|${allowedExts.sorted().joinToString(",")}"
+        val resolvedUrl = prefs.resolvedServerUrl()
+        val sig = "${prefs.effectiveMode()}|$resolvedUrl|${prefs.driveApiKey}|${prefs.username}|${prefs.tmdbEnrichEnabled}|${allowedExts.sorted().joinToString(",")}"
         val now = System.currentTimeMillis()
         mutex.withLock {
             if (!forceRefresh && sig == cachedConfigSig && cachedItems.isNotEmpty() && (now - cachedAtMs) < CACHE_TTL_MS) {
@@ -171,7 +172,7 @@ class MediaCatalogScanner(
     // 1) GOOGLE DRIVE (API v3 with key OR zero-key recursive embeddedfolderview)
     // =========================================================================
     private fun scanGoogleDrive(allowedExts: Set<String>): List<PersonalCatalogItem> {
-        val folderId = extractDriveFolderId(prefs.serverUrl) ?: return emptyList()
+        val folderId = extractDriveFolderId(prefs.resolvedServerUrl()) ?: return emptyList()
         val apiKey = prefs.driveApiKey
 
         val rawFiles = ArrayList<RawDiscoveredFile>()
@@ -265,7 +266,7 @@ class MediaCatalogScanner(
     // =========================================================================
     private fun scanJsonOrAppsScript(allowedExts: Set<String>): List<PersonalCatalogItem> {
         val headers = buildAuthHeadersMap()
-        val body = httpGet(prefs.serverUrl, headers) ?: return emptyList()
+        val body = httpGet(prefs.resolvedServerUrl(), headers) ?: return emptyList()
         val trimmed = body.trim()
 
         if (trimmed.startsWith("{")) {
@@ -403,7 +404,7 @@ class MediaCatalogScanner(
     // 3) WEBDAV (PROPFIND) & HTTP AUTOINDEX (HTML <a href>)
     // =========================================================================
     private fun scanWebDavOrHttpIndex(allowedExts: Set<String>): List<PersonalCatalogItem> {
-        val baseUrl = normalizeDirUrl(prefs.serverUrl)
+        val baseUrl = normalizeDirUrl(prefs.resolvedServerUrl())
         if (!baseUrl.startsWith("http")) return emptyList()
         val headers = buildAuthHeadersMap()
 

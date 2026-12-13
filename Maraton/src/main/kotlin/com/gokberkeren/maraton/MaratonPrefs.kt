@@ -20,7 +20,7 @@ class MaratonPrefs(context: Context) {
         set(value) = sp.edit().putInt(KEY_DAILY_EPISODES, value.coerceIn(1, 10)).apply()
 
     var playbackSpeed: Float
-        get() = sp.getFloat(KEY_SPEED, 1.0f).coerceIn(1.0f, 2.0f)
+        get() = sp.getFloat(KEY_SPEED, 1.1f).coerceIn(1.0f, 2.0f)
         set(value) = sp.edit().putFloat(KEY_SPEED, value.coerceIn(1.0f, 2.0f)).apply()
 
     var fallbackEpisodeMinutes: Int
@@ -32,7 +32,7 @@ class MaratonPrefs(context: Context) {
         private const val KEY_ENABLED = "enabled"
         private const val KEY_SCOPE_ALL = "scope_all"
         private const val KEY_DAILY_EPISODES = "daily_episodes"
-        private const val KEY_SPEED = "playback_speed"
+        private const val KEY_SPEED = "playback_speed_v4"
         private const val KEY_FALLBACK_MINUTES = "fallback_minutes"
     }
 }

@@ -17,7 +17,7 @@ import android.widget.TextView
 
 object MaratonPlannerDialog {
 
-    private val SPEED_OPTIONS = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+    private val SPEED_OPTIONS = listOf(1.0f, 1.1f, 1.25f, 1.5f, 2.0f)
     private val DAILY_PRESETS = listOf(1, 2, 3, 5, 8)
 
     fun show(

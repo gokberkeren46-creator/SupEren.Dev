@@ -69,11 +69,11 @@ class KendiSunucumProvider(
         val seriesCards = catalog.filterIsInstance<PersonalCatalogItem.Series>().map { toSearchResponse(it) }
 
         val rows = ArrayList<HomePageList>()
-        if (movieCards.isNotEmpty()) {
-            rows.add(HomePageList("🎬 Filmlerim (${movieCards.size})", movieCards))
-        }
         if (seriesCards.isNotEmpty()) {
             rows.add(HomePageList("📺 Dizilerim (${seriesCards.size})", seriesCards))
+        }
+        if (movieCards.isNotEmpty()) {
+            rows.add(HomePageList("🎬 Filmlerim (${movieCards.size})", movieCards))
         }
 
         return newHomePageResponse(rows, hasNext = false)

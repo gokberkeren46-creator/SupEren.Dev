@@ -270,12 +270,19 @@ class MaratonResultHook(
 
     private fun detectIsSeriesUi(root: ViewGroup, pkg: String): Boolean? {
         val res = root.context.resources
-        val seriesIds = listOf("result_play_series", "result_season_button", "result_dub_select", "result_episode_select")
+        val seriesIds = listOf("result_play_series", "result_season_button", "result_dub_select", "result_episode_select", "result_episodes_text")
         for (name in seriesIds) {
             val id = res.getIdentifier(name, "id", pkg)
             if (id != 0) {
                 val v = root.findViewById<View>(id)
-                if (v != null && v.visibility == View.VISIBLE) return true
+                if (v != null && v.visibility == View.VISIBLE) {
+                    if (name == "result_episodes_text") {
+                        val txt = (v as? TextView)?.text?.toString()?.trim().orEmpty()
+                        if (txt.isNotEmpty()) return true
+                    } else {
+                        return true
+                    }
+                }
             }
         }
         val rvId = res.getIdentifier("result_episodes", "id", pkg)
@@ -310,7 +317,9 @@ class MaratonResultHook(
         val dataHolderId = ctx.resources.getIdentifier("result_data_holder", "id", pkg)
         val dataHolder = if (dataHolderId != 0) root.findViewById<View>(dataHolderId) as? LinearLayout else null
 
-        if (dataHolder != null && dataHolder.orientation == LinearLayout.VERTICAL) {
+        // On Android TV (fragment_result_tv.xml), result_data_holder lives inside a GONE legacy block!
+        // Only use dataHolder if titleView is actually nested inside a visible dataHolder.
+        if (dataHolder != null && dataHolder.isShown && dataHolder.orientation == LinearLayout.VERTICAL) {
             var cur: View? = titleView
             while (cur != null && cur.parent !== dataHolder) {
                 cur = cur.parent as? View
@@ -319,10 +328,9 @@ class MaratonResultHook(
                 val idx = (dataHolder.indexOfChild(cur) + 1).coerceIn(0, dataHolder.childCount)
                 return dataHolder to idx
             }
-            return dataHolder to 0
         }
 
-        // Walk up ancestors of titleView to find the nearest vertical LinearLayout
+        // Walk up ancestors of titleView to find the nearest visible vertical LinearLayout (works on TV & Tablet!)
         var child: View = titleView
         var p = titleView.parent
         while (p is ViewGroup) {

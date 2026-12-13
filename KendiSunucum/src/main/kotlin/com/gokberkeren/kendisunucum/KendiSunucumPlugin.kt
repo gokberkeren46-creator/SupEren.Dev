@@ -16,7 +16,7 @@ class KendiSunucumPlugin : Plugin() {
     override fun load(context: Context) {
         val prefs = KendiSunucumPrefs(context)
         val enricher = TmdbPosterEnricher()
-        val scanner = MediaCatalogScanner(prefs, enricher)
+        val scanner = MediaCatalogScanner(context, prefs, enricher)
 
         enricherRef = enricher
         scannerRef = scanner

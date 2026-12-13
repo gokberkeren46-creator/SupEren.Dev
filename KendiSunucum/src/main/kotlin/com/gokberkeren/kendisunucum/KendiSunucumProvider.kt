@@ -105,16 +105,17 @@ class KendiSunucumProvider(
         }
 
         val itemId = url.substringAfterLast('/')
-        val catalog = scanner.getCatalog(forceRefresh = false)
+        val catalog = scanner.getCatalog(forceRefresh = false, enrichBatch = false)
         val item = catalog.firstOrNull { it.id == itemId } ?: return null
 
-        // Ensure TMDB enrichment on detail load even for items beyond top 40
+        // Ensure TMDB enrichment on detail load for just this 1 item (never blocks on 40 others)
         if (prefs.tmdbEnrichEnabled && (item.posterUrl.isNullOrBlank() || item.plot.isNullOrBlank())) {
             val info = enricher.enrich(item.cleanTitle, item.yearHint, item is PersonalCatalogItem.Series)
             if (info != null) {
                 if (item.posterUrl.isNullOrBlank()) item.posterUrl = info.posterUrl
                 if (item.backdropUrl.isNullOrBlank()) item.backdropUrl = info.backdropUrl
                 if (item.plot.isNullOrBlank()) item.plot = info.overview
+                scanner.persistCurrentCache()
             }
         }
 

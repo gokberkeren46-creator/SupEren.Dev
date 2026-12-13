@@ -1,12 +1,17 @@
 package com.gokberkeren.kendisunucum
 
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -89,9 +94,14 @@ private data class FolderContext(
 )
 
 class MediaCatalogScanner(
+    context: Context,
     private val prefs: KendiSunucumPrefs,
     private val enricher: TmdbPosterEnricher
 ) {
+
+    private val diskPrefs = context.applicationContext.getSharedPreferences(DISK_CACHE_PREFS, Context.MODE_PRIVATE)
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bgRefreshRunning = AtomicBoolean(false)
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -115,6 +125,20 @@ class MediaCatalogScanner(
         cachedConfigSig = ""
         lastBridgeToken = ""
         lastBridgeTokenAtMs = 0L
+        try {
+            diskPrefs.edit().clear().apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun persistCurrentCache() {
+        val items = cachedItems
+        val sig = cachedConfigSig
+        val ts = cachedAtMs
+        if (items.isNotEmpty() && sig.isNotBlank()) {
+            bgScope.launch {
+                saveToDiskCache(sig, ts, items)
+            }
+        }
     }
 
     /**
@@ -158,26 +182,79 @@ class MediaCatalogScanner(
         return ext in SUB_EXTS
     }
 
-    suspend fun getCatalog(forceRefresh: Boolean = false): List<PersonalCatalogItem> = withContext(Dispatchers.IO) {
+    suspend fun getCatalog(forceRefresh: Boolean = false, enrichBatch: Boolean = true): List<PersonalCatalogItem> = withContext(Dispatchers.IO) {
         if (!prefs.isConfigured()) return@withContext emptyList()
 
         val allowedExts = prefs.allVideoExtensions()
         val resolvedUrl = prefs.resolvedServerUrl()
         val sig = "${prefs.effectiveMode()}|$resolvedUrl|${prefs.driveApiKey}|${prefs.username}|${prefs.tmdbEnrichEnabled}|${allowedExts.sorted().joinToString(",")}"
         val now = System.currentTimeMillis()
-        mutex.withLock {
-            if (!forceRefresh && sig == cachedConfigSig && cachedItems.isNotEmpty() && (now - cachedAtMs) < CACHE_TTL_MS) {
-                return@withContext cachedItems
+
+        if (!forceRefresh) {
+            var hitItems: List<PersonalCatalogItem>? = null
+            var hitAgeMs: Long = Long.MAX_VALUE
+
+            mutex.withLock {
+                if (sig == cachedConfigSig && cachedItems.isNotEmpty()) {
+                    hitItems = cachedItems
+                    hitAgeMs = now - cachedAtMs
+                } else {
+                    val disk = loadFromDiskCache(sig)
+                    if (disk != null && disk.second.isNotEmpty()) {
+                        cachedItems = disk.second
+                        cachedAtMs = disk.first
+                        cachedConfigSig = sig
+                        hitItems = disk.second
+                        hitAgeMs = now - disk.first
+                    }
+                }
+            }
+
+            if (hitItems != null) {
+                // Stale-while-revalidate: return instantly (<50ms) and refresh silently in background!
+                if (hitAgeMs >= CACHE_TTL_MS) {
+                    triggerBackgroundRefresh(sig, allowedExts)
+                }
+                return@withContext hitItems!!
             }
         }
 
+        fetchAndStoreCatalog(sig, allowedExts, enrichBatch)
+    }
+
+    private fun triggerBackgroundRefresh(sig: String, allowedExts: Set<String>) {
+        if (!bgRefreshRunning.compareAndSet(false, true)) return
+        bgScope.launch {
+            try {
+                fetchAndStoreCatalog(sig, allowedExts, enrichBatch = true)
+            } catch (_: Throwable) {
+            } finally {
+                bgRefreshRunning.set(false)
+            }
+        }
+    }
+
+    private suspend fun fetchAndStoreCatalog(
+        sig: String,
+        allowedExts: Set<String>,
+        enrichBatch: Boolean
+    ): List<PersonalCatalogItem> {
         val items = when (prefs.effectiveMode()) {
             ServerMode.DRIVE -> scanGoogleDrive(allowedExts)
             ServerMode.JSON -> scanJsonOrAppsScript(allowedExts)
             ServerMode.WEBDAV_HTTP, ServerMode.AUTO -> scanWebDavOrHttpIndex(allowedExts)
         }
 
-        if (prefs.tmdbEnrichEnabled && items.isNotEmpty()) {
+        // Preserve already-known TMDB posters/plots from previous cache so we never re-query TMDB unnecessarily!
+        val prevById = cachedItems.associateBy { it.id }
+        for (item in items) {
+            val prev = prevById[item.id] ?: continue
+            if (item.posterUrl.isNullOrBlank()) item.posterUrl = prev.posterUrl
+            if (item.backdropUrl.isNullOrBlank()) item.backdropUrl = prev.backdropUrl
+            if (item.plot.isNullOrBlank()) item.plot = prev.plot
+        }
+
+        if (enrichBatch && prefs.tmdbEnrichEnabled && items.isNotEmpty()) {
             coroutineScope {
                 items.take(40).map { item ->
                     async {
@@ -198,12 +275,164 @@ class MediaCatalogScanner(
             }
         }
 
+        val nowTs = System.currentTimeMillis()
         mutex.withLock {
             cachedItems = items
-            cachedAtMs = System.currentTimeMillis()
+            cachedAtMs = nowTs
             cachedConfigSig = sig
         }
-        items
+        if (items.isNotEmpty()) {
+            saveToDiskCache(sig, nowTs, items)
+        }
+        return items
+    }
+
+    private fun saveToDiskCache(sig: String, ts: Long, items: List<PersonalCatalogItem>) {
+        try {
+            val arr = JSONArray()
+            for (item in items) {
+                val o = JSONObject()
+                o.put("id", item.id)
+                o.put("title", item.cleanTitle)
+                if (item.yearHint != null) o.put("year", item.yearHint)
+                if (!item.posterUrl.isNullOrBlank()) o.put("poster", item.posterUrl)
+                if (!item.backdropUrl.isNullOrBlank()) o.put("backdrop", item.backdropUrl)
+                if (!item.plot.isNullOrBlank()) o.put("plot", item.plot)
+                when (item) {
+                    is PersonalCatalogItem.Movie -> {
+                        o.put("kind", "movie")
+                        o.put("media", serializeMedia(item.media))
+                    }
+                    is PersonalCatalogItem.Series -> {
+                        o.put("kind", "series")
+                        val epsArr = JSONArray()
+                        for (ep in item.episodes) {
+                            val eo = JSONObject()
+                            eo.put("s", ep.season)
+                            eo.put("e", ep.episode)
+                            eo.put("t", ep.title)
+                            eo.put("m", serializeMedia(ep.media))
+                            epsArr.put(eo)
+                        }
+                        o.put("episodes", epsArr)
+                    }
+                }
+                arr.put(o)
+            }
+            diskPrefs.edit()
+                .putString(DISK_KEY_SIG, sig)
+                .putLong(DISK_KEY_TS, ts)
+                .putString(DISK_KEY_JSON, arr.toString())
+                .apply()
+        } catch (_: Throwable) {}
+    }
+
+    private fun loadFromDiskCache(expectedSig: String): Pair<Long, List<PersonalCatalogItem>>? {
+        return try {
+            val savedSig = diskPrefs.getString(DISK_KEY_SIG, null) ?: return null
+            if (savedSig != expectedSig) return null
+            val rawJson = diskPrefs.getString(DISK_KEY_JSON, null)?.takeIf { it.isNotBlank() } ?: return null
+            val savedTs = diskPrefs.getLong(DISK_KEY_TS, 0L)
+            val arr = JSONArray(rawJson)
+            val list = ArrayList<PersonalCatalogItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                val title = o.optString("title", "")
+                if (id.isBlank() || title.isBlank()) continue
+                val year = if (o.has("year")) o.optInt("year", 0).takeIf { it > 0 } else null
+                val poster = o.optString("poster", "").takeIf { it.isNotBlank() }
+                val backdrop = o.optString("backdrop", "").takeIf { it.isNotBlank() }
+                val plot = o.optString("plot", "").takeIf { it.isNotBlank() }
+                if (o.optString("kind") == "series") {
+                    val epsArr = o.optJSONArray("episodes") ?: continue
+                    val eps = ArrayList<SeriesEpisodeEntry>(epsArr.length())
+                    for (j in 0 until epsArr.length()) {
+                        val eo = epsArr.optJSONObject(j) ?: continue
+                        val media = deserializeMedia(eo.optJSONObject("m")) ?: continue
+                        eps.add(
+                            SeriesEpisodeEntry(
+                                season = eo.optInt("s", 1),
+                                episode = eo.optInt("e", j + 1),
+                                title = eo.optString("t", ""),
+                                media = media
+                            )
+                        )
+                    }
+                    if (eps.isNotEmpty()) {
+                        list.add(PersonalCatalogItem.Series(id, title, year, eps, poster, backdrop, plot))
+                    }
+                } else {
+                    val media = deserializeMedia(o.optJSONObject("media")) ?: continue
+                    list.add(PersonalCatalogItem.Movie(id, title, year, media, poster, backdrop, plot))
+                }
+            }
+            if (list.isEmpty()) null else (savedTs to list)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun serializeMedia(m: MediaStreamFile): JSONObject {
+        val o = JSONObject()
+        o.put("rn", m.rawName)
+        o.put("rp", m.relativePath)
+        o.put("u", m.streamUrl)
+        o.put("q", m.qualityHint)
+        val h = JSONObject()
+        m.headers.forEach { (k, v) -> h.put(k, v) }
+        o.put("h", h)
+        val subs = JSONArray()
+        for (s in m.subtitles) {
+            val so = JSONObject()
+            so.put("l", s.langLabel)
+            so.put("u", s.url)
+            val sh = JSONObject()
+            s.headers.forEach { (k, v) -> sh.put(k, v) }
+            so.put("h", sh)
+            subs.put(so)
+        }
+        o.put("s", subs)
+        return o
+    }
+
+    private fun deserializeMedia(o: JSONObject?): MediaStreamFile? {
+        if (o == null) return null
+        val url = o.optString("u", "")
+        if (url.isBlank()) return null
+        val headers = LinkedHashMap<String, String>()
+        o.optJSONObject("h")?.let { ho ->
+            val keys = ho.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                headers[k] = ho.optString(k, "")
+            }
+        }
+        val subs = ArrayList<SubtitleTrack>()
+        o.optJSONArray("s")?.let { sa ->
+            for (i in 0 until sa.length()) {
+                val so = sa.optJSONObject(i) ?: continue
+                val su = so.optString("u", "")
+                if (su.isBlank()) continue
+                val sh = LinkedHashMap<String, String>()
+                so.optJSONObject("h")?.let { sho ->
+                    val keys = sho.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        sh[k] = sho.optString(k, "")
+                    }
+                }
+                subs.add(SubtitleTrack(so.optString("l", "Türkçe"), su, sh))
+            }
+        }
+        return MediaStreamFile(
+            rawName = o.optString("rn", ""),
+            relativePath = o.optString("rp", ""),
+            streamUrl = url,
+            headers = headers,
+            qualityHint = o.optInt("q", 1080),
+            subtitles = subs
+        )
     }
 
     // =========================================================================
@@ -909,7 +1138,11 @@ class MediaCatalogScanner(
     }
 
     companion object {
-        private const val CACHE_TTL_MS = 5 * 60_000L
+        private const val DISK_CACHE_PREFS = "deporen_catalog_disk_cache_v1"
+        private const val DISK_KEY_SIG = "sig"
+        private const val DISK_KEY_TS = "ts"
+        private const val DISK_KEY_JSON = "json"
+        private const val CACHE_TTL_MS = 10 * 60_000L
         private const val TOKEN_REFRESH_TTL_MS = 40 * 60_000L
         private val SUB_EXTS = setOf("srt", "vtt", "ass", "ssa")
         private val MOVIE_WRAPPER_FOLDERS = setOf("filmler", "film", "movies", "movie")

@@ -1,7 +1,7 @@
 version = 7
 
 cloudstream {
-    description = "Gösterge - Sol altta hıza göre gerçek kalan süre, sağ altta bitiş saati. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
+    description = "Gösterge - Sol altta hıza göre gerçek kalan süre, sağ altta bitiş saati. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."
     authors = listOf("gokberkeren46-creator")
     status = 1
     tvTypes = listOf("All")

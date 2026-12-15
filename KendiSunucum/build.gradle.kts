@@ -1,7 +1,7 @@
 version = 6
 
 cloudstream {
-    description = "Depo.Ren - Google Drive (kısa kod veya link) ya da kendi WebDAV / HTTP / NAS / PC sunucunuzdaki klasörlü arşivi (klasör adından otomatik TMDB poster/özet okuma, .geo özel uzantılı videoları doğrudan oynatma ve yan .srt/.vtt altyazı desteğiyle) CloudStream içinde izlemenizi sağlar. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
+    description = "Depo.Ren - Google Drive (kısa kod veya link) ya da kendi WebDAV / HTTP / NAS / PC sunucunuzdaki klasörlü arşivi (klasör adından otomatik TMDB poster/özet okuma, .geo özel uzantılı videoları doğrudan oynatma ve yan .srt/.vtt altyazı desteğiyle) CloudStream içinde izlemenizi sağlar. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."
     authors = listOf("gokberkeren46-creator")
     status = 1
     tvTypes = listOf("Movie", "TvSeries")

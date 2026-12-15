@@ -1,7 +1,7 @@
 version = 4
 
 cloudstream {
-    description = "Maraton - Dizi detay sayfasında kalan bölüm sayısını, toplam süreyi, izleme hızına göre gerçek süreyi, günlük hedefe göre bitiş tarihini ve 'şimdi başlasam saat kaçta biter?' hesabını gösterir. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
+    description = "Maraton - Dizi detay sayfasında kalan bölüm sayısını, toplam süreyi, izleme hızına göre gerçek süreyi, günlük hedefe göre bitiş tarihini ve 'şimdi başlasam saat kaçta biter?' hesabını gösterir. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."
     authors = listOf("gokberkeren46-creator")
     status = 1
     tvTypes = listOf("All")

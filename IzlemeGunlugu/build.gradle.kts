@@ -26,7 +26,7 @@ fun encodeB64(value: String): String =
     if (value.isNotEmpty()) Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8)) else ""
 
 cloudstream {
-    description = "İzleme Günlüğü - Hangi gün neyi kaç dakika izlediğinizi otomatik kaydeder, tüm cihazlarınızla (TV & Tablet) bulutta senkronize eder ve SupEren alt menüsüne entegre olur. Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
+    description = "İzleme Günlüğü - Hangi gün neyi kaç dakika izlediğinizi otomatik kaydeder, tüm cihazlarınızla (TV & Tablet) bulutta senkronize eder ve SupEren alt menüsüne entegre olur. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."
     authors = listOf("gokberkeren46-creator")
     status = 1
     tvTypes = listOf("All")

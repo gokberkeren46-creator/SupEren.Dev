@@ -1,7 +1,7 @@
 version = 4
 
 cloudstream {
-    description = "FragmanIzle - Film ve dizi detay sayfasında 'Oynat' butonunun yanına/altına '🎬 Fragman' butonu ekler (Türkçe fragman öncelikli, uygulama içi pencere veya YouTube/SmartTube desteği). Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
+    description = "FragmanIzle - Film ve dizi detay sayfasında 'Oynat' butonunun yanına/altına '🎬 Fragman' butonu ekler (Türkçe fragman öncelikli, uygulama içi pencere veya YouTube/SmartTube desteği). Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."
     authors = listOf("gokberkeren46-creator")
     status = 1
     tvTypes = listOf("All")

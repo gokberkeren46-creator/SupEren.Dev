@@ -1,7 +1,7 @@
 version = 8
 
 cloudstream {
-    description = "Ne İzlesem - Kategori ve IMDb puanına göre yüklü sitelerinizden 3 sürpriz film/dizi önerir, seçtiğinizi direkt açar (Tam uyum için SupEren v2.0 temasını etkinleştirin). Kaynak kodlar ücretsiz olarak paylaşılmıştır, özel destek isterseniz ücretli verilecektir. insta=gokberkerenn. Ücretsiz danışmanlık için lütfen rahatsız etmeyin ‼️"
+    description = "Ne İzlesem - Kategori ve IMDb puanına göre yüklü sitelerinizden 3 sürpriz film/dizi önerir, seçtiğinizi direkt açar (Tam uyum için SupEren v2.0 temasını etkinleştirin). Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."
     authors = listOf("gokberkeren46-creator")
     status = 1
     tvTypes = listOf("All")

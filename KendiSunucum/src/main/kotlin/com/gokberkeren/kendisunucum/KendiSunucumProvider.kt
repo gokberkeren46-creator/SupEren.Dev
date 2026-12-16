@@ -117,9 +117,9 @@ class KendiSunucumProvider(
         // Match exact stable ID, or fallback by trailing hash suffix for old v6 bookmarks/Continue Watching!
         val itemHashSuffix = itemId.substringAfterLast('_', "")
         val item = catalog.firstOrNull { it.id == itemId }
-            ?: if (itemHashSuffix.isNotEmpty()) {
-                catalog.firstOrNull { it.id.endsWith("_$itemHashSuffix") }
-            } else null
+            ?: itemHashSuffix.takeIf { it.isNotEmpty() }?.let { suffix ->
+                catalog.firstOrNull { it.id.endsWith("_$suffix") }
+            }
             ?: return null
 
         // Ensure TMDB enrichment on detail load for just this 1 item (never blocks on 40 others)

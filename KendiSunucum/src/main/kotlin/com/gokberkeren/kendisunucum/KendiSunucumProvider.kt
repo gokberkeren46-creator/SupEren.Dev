@@ -9,6 +9,7 @@ import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.addDate
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieLoadResponse
@@ -19,6 +20,9 @@ import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -123,13 +127,22 @@ class KendiSunucumProvider(
             ?: return null
 
         // Ensure TMDB enrichment on detail load for just this 1 item (never blocks on 40 others)
-        if (prefs.tmdbEnrichEnabled && (item.posterUrl.isNullOrBlank() || item.plot.isNullOrBlank())) {
+        var resolvedTmdbId: Int? = null
+        if (prefs.tmdbEnrichEnabled) {
             val info = enricher.enrich(item.cleanTitle, item.yearHint, item is PersonalCatalogItem.Series)
             if (info != null) {
-                if (item.posterUrl.isNullOrBlank()) item.posterUrl = info.posterUrl
-                if (item.backdropUrl.isNullOrBlank()) item.backdropUrl = info.backdropUrl
-                if (item.plot.isNullOrBlank()) item.plot = info.overview
-                scanner.persistCurrentCache()
+                resolvedTmdbId = info.tmdbId
+                var changed = false
+                if (item.posterUrl.isNullOrBlank() && !info.posterUrl.isNullOrBlank()) {
+                    item.posterUrl = info.posterUrl; changed = true
+                }
+                if (item.backdropUrl.isNullOrBlank() && !info.backdropUrl.isNullOrBlank()) {
+                    item.backdropUrl = info.backdropUrl; changed = true
+                }
+                if (item.plot.isNullOrBlank() && !info.overview.isNullOrBlank()) {
+                    item.plot = info.overview; changed = true
+                }
+                if (changed) scanner.persistCurrentCache()
             }
         }
 
@@ -150,18 +163,33 @@ class KendiSunucumProvider(
             }
 
             is PersonalCatalogItem.Series -> {
+                val seasonMetaMap: Map<Int, Map<Int, TmdbEpisodeMeta>> = if (prefs.tmdbEnrichEnabled && resolvedTmdbId != null) {
+                    val distinctSeasons = item.episodes.map { it.season }.distinct()
+                    coroutineScope {
+                        distinctSeasons.map { sNum ->
+                            async { sNum to enricher.fetchSeasonEpisodes(resolvedTmdbId, sNum) }
+                        }.awaitAll().toMap()
+                    }
+                } else {
+                    emptyMap()
+                }
+
                 val csEpisodes = ArrayList<Episode>(item.episodes.size)
                 for (ep in item.episodes) {
                     val payload = serializeStreamPayload(ep.media)
+                    val epMeta = seasonMetaMap[ep.season]?.get(ep.episode)
                     csEpisodes.add(
                         newEpisode(
                             url = payload,
                             fix = false,
                             initializer = {
-                                this.name = ep.title.takeIf { it.isNotBlank() }
+                                this.name = epMeta?.name?.takeIf { it.isNotBlank() } ?: ep.title.takeIf { it.isNotBlank() }
                                 this.season = ep.season
                                 this.episode = ep.episode
-                                this.posterUrl = item.backdropUrl ?: item.posterUrl
+                                this.description = epMeta?.overview?.takeIf { it.isNotBlank() }
+                                this.posterUrl = epMeta?.stillUrl ?: item.backdropUrl ?: item.posterUrl
+                                this.runTime = epMeta?.runtimeMinutes
+                                epMeta?.airDate?.let { addDate(it) }
                             }
                         )
                     )

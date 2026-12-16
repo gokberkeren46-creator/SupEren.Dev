@@ -12,10 +12,20 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class EnrichedTmdbInfo(
+    val tmdbId: Int?,
     val posterUrl: String?,
     val backdropUrl: String?,
     val year: Int?,
     val overview: String?
+)
+
+data class TmdbEpisodeMeta(
+    val episodeNumber: Int,
+    val name: String?,
+    val overview: String?,
+    val stillUrl: String?,
+    val airDate: String?,
+    val runtimeMinutes: Int?
 )
 
 class TmdbPosterEnricher {
@@ -27,6 +37,7 @@ class TmdbPosterEnricher {
         .build()
 
     private val cache = ConcurrentHashMap<String, EnrichedTmdbInfo>()
+    private val seasonEpisodesCache = ConcurrentHashMap<String, Map<Int, TmdbEpisodeMeta>>()
 
     private val tmdbApiKey: String by lazy {
         val reflected = try {
@@ -143,6 +154,7 @@ class TmdbPosterEnricher {
                                 }
 
                                 val info = EnrichedTmdbInfo(
+                                    tmdbId = tmdbId.takeIf { it > 0 },
                                     posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
                                     backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
                                     year = yr,
@@ -169,12 +181,88 @@ class TmdbPosterEnricher {
             .replace(Regex("""[^a-z0-9]"""), "")
     }
 
+    /**
+     * Fetches episode summaries, names, still images, air dates, and runtimes for an entire season
+     * in 1 cached TMDB call (tr-TR, with en-US fallback only for episodes missing Turkish overview/name).
+     */
+    suspend fun fetchSeasonEpisodes(tmdbId: Int, seasonNumber: Int): Map<Int, TmdbEpisodeMeta> =
+        withContext(Dispatchers.IO) {
+            if (tmdbId <= 0 || seasonNumber < 0) return@withContext emptyMap()
+            val cacheKey = "$tmdbId:$seasonNumber"
+            seasonEpisodesCache[cacheKey]?.let { return@withContext it }
+
+            val trMap = fetchSeasonEpisodesForLang(tmdbId, seasonNumber, "tr-TR")
+            val needsFallback = trMap.isEmpty() || trMap.values.any { it.overview.isNullOrBlank() || it.name.isNullOrBlank() }
+
+            val finalMap = if (needsFallback) {
+                val enMap = fetchSeasonEpisodesForLang(tmdbId, seasonNumber, "en-US")
+                val merged = LinkedHashMap<Int, TmdbEpisodeMeta>()
+                val allEpNums = (trMap.keys + enMap.keys).sorted()
+                for (num in allEpNums) {
+                    val tr = trMap[num]
+                    val en = enMap[num]
+                    merged[num] = TmdbEpisodeMeta(
+                        episodeNumber = num,
+                        name = tr?.name?.takeIf { !isGenericEpisodeName(it) } ?: en?.name ?: tr?.name,
+                        overview = tr?.overview?.takeIf { it.isNotBlank() } ?: en?.overview,
+                        stillUrl = tr?.stillUrl ?: en?.stillUrl,
+                        airDate = tr?.airDate?.takeIf { it.isNotBlank() } ?: en?.airDate,
+                        runtimeMinutes = tr?.runtimeMinutes ?: en?.runtimeMinutes
+                    )
+                }
+                merged
+            } else {
+                trMap
+            }
+
+            if (finalMap.isNotEmpty()) {
+                seasonEpisodesCache[cacheKey] = finalMap
+            }
+            finalMap
+        }
+
+    private fun fetchSeasonEpisodesForLang(tmdbId: Int, seasonNumber: Int, lang: String): Map<Int, TmdbEpisodeMeta> {
+        val url = "https://api.themoviedb.org/3/tv/$tmdbId/season/$seasonNumber?api_key=$tmdbApiKey&language=$lang"
+        val out = LinkedHashMap<Int, TmdbEpisodeMeta>()
+        try {
+            http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyMap()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("episodes") ?: return emptyMap()
+                for (i in 0 until arr.length()) {
+                    val ep = arr.optJSONObject(i) ?: continue
+                    val num = ep.optInt("episode_number", -1)
+                    if (num <= 0) continue
+                    val name = ep.optString("name", "").trim().takeIf { it.isNotBlank() }
+                    val overview = ep.optString("overview", "").trim().takeIf { it.isNotBlank() }
+                    val stillPath = ep.optString("still_path", "").takeIf { it.startsWith("/") }
+                    val airDate = ep.optString("air_date", "").trim().takeIf { it.length >= 4 }
+                    val runtime = ep.optInt("runtime", 0).takeIf { it in 5..240 }
+                    out[num] = TmdbEpisodeMeta(
+                        episodeNumber = num,
+                        name = name,
+                        overview = overview,
+                        stillUrl = stillPath?.let { "https://image.tmdb.org/t/p/w500$it" },
+                        airDate = airDate,
+                        runtimeMinutes = runtime
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    private fun isGenericEpisodeName(name: String): Boolean {
+        return Regex("""(?i)^(?:bölüm|episode)\s*\d+$""").matches(name.trim())
+    }
+
     fun clear() {
         cache.clear()
+        seasonEpisodesCache.clear()
     }
 
     companion object {
         private const val FALLBACK_CS_TMDB_KEY = "e6333b32409e02a4a6eba6fb7ff866bb"
-        private val EMPTY = EnrichedTmdbInfo(null, null, null, null)
+        private val EMPTY = EnrichedTmdbInfo(null, null, null, null, null)
     }
 }

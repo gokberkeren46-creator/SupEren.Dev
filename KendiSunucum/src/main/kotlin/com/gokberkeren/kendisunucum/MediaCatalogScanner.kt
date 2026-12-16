@@ -104,8 +104,9 @@ class MediaCatalogScanner(
     private val bgRefreshRunning = AtomicBoolean(false)
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
+        .callTimeout(65, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -245,10 +246,13 @@ class MediaCatalogScanner(
             ServerMode.WEBDAV_HTTP, ServerMode.AUTO -> scanWebDavOrHttpIndex(allowedExts)
         }
 
-        // Preserve already-known TMDB posters/plots from previous cache so we never re-query TMDB unnecessarily!
+        // Preserve already-known TMDB posters/plots from previous cache (by ID or cleanTitle)
         val prevById = cachedItems.associateBy { it.id }
+        val prevByTitle = cachedItems.associateBy { "${it is PersonalCatalogItem.Series}|${it.cleanTitle.lowercase(Locale.ROOT)}" }
         for (item in items) {
-            val prev = prevById[item.id] ?: continue
+            val prev = prevById[item.id]
+                ?: prevByTitle["${item is PersonalCatalogItem.Series}|${item.cleanTitle.lowercase(Locale.ROOT)}"]
+                ?: continue
             if (item.posterUrl.isNullOrBlank()) item.posterUrl = prev.posterUrl
             if (item.backdropUrl.isNullOrBlank()) item.backdropUrl = prev.backdropUrl
             if (item.plot.isNullOrBlank()) item.plot = prev.plot
@@ -880,7 +884,7 @@ class MediaCatalogScanner(
 
                 seriesResult.add(
                     PersonalCatalogItem.Series(
-                        id = "folder_series_${bIdx}_${entry.key.hashCode()}",
+                        id = "folder_series_${entry.key.hashCode()}",
                         cleanTitle = cleanFolderTitle,
                         yearHint = folderYear,
                         episodes = finalEpisodes
@@ -891,7 +895,7 @@ class MediaCatalogScanner(
                 val primary = itemsInFolder.first()
                 moviesResult.add(
                     PersonalCatalogItem.Movie(
-                        id = "folder_movie_${bIdx}_${entry.key.hashCode()}",
+                        id = "folder_movie_${entry.key.hashCode()}",
                         cleanTitle = cleanFolderTitle,
                         yearHint = folderYear,
                         media = primary.mediaFile
@@ -1142,13 +1146,13 @@ class MediaCatalogScanner(
         private const val DISK_KEY_SIG = "sig"
         private const val DISK_KEY_TS = "ts"
         private const val DISK_KEY_JSON = "json"
-        private const val CACHE_TTL_MS = 10 * 60_000L
+        private const val CACHE_TTL_MS = 2 * 60_000L
         private const val TOKEN_REFRESH_TTL_MS = 40 * 60_000L
         private val SUB_EXTS = setOf("srt", "vtt", "ass", "ssa")
         private val MOVIE_WRAPPER_FOLDERS = setOf("filmler", "film", "movies", "movie")
         private val SERIES_WRAPPER_FOLDERS = setOf("diziler", "dizi", "series", "tv", "shows", "anime", "animeler")
         private val SEASON_FOLDER_REGEX = Regex(
-            """(?i)^(?:(?:season|sezon|s)[\s._-]*0*(\d{1,2})|0*(\d{1,2})[\s._-]*\.?[\s._-]*sezon)$"""
+            """(?i)^(?:(?:season|sezon|s)[\s._-]*0*(\d{1,2})|0*(\d{1,2})[\s._-]*\.?[\s._-]*sezon)(?:[\s._\-(\[].*)?$"""
         )
         private val TECH_NOISE_REGEX = Regex(
             """(?i)\b(2160p|1080p|720p|480p|4k|uhd|hdr|dv|web-dl|webrip|bluray|brrip|hdrip|x264|x265|h264|h265|hevc|10bit|aac|ac3|eac3|dts|atmos|dual|tr|eng|turkce|dublaj|altyazili)\b.*$"""

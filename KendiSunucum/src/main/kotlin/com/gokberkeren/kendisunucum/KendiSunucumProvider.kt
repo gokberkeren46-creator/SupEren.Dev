@@ -35,6 +35,9 @@ class KendiSunucumProvider(
     override var lang: String = "tr"
     override val supportedTypes: Set<TvType> = setOf(TvType.Movie, TvType.TvSeries)
 
+    @Volatile
+    private var lastMainPageCallAtMs: Long = 0L
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
         if (page > 1) return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
 
@@ -51,7 +54,12 @@ class KendiSunucumProvider(
             )
         }
 
-        val catalog = scanner.getCatalog(forceRefresh = false)
+        val now = System.currentTimeMillis()
+        // If user pulls-to-refresh on Home screen (second call within 45s), force fresh Drive scan!
+        val isPullToRefresh = (now - lastMainPageCallAtMs) in 1_500L..45_000L
+        lastMainPageCallAtMs = now
+
+        val catalog = scanner.getCatalog(forceRefresh = isPullToRefresh)
         if (catalog.isEmpty()) {
             val emptyCard = newMovieSearchResponse(
                 name = "⚠️ İçerik Bulunamadı (Ayarları veya Klasörü Kontrol Edin)",
@@ -106,7 +114,13 @@ class KendiSunucumProvider(
 
         val itemId = url.substringAfterLast('/')
         val catalog = scanner.getCatalog(forceRefresh = false, enrichBatch = false)
-        val item = catalog.firstOrNull { it.id == itemId } ?: return null
+        // Match exact stable ID, or fallback by trailing hash suffix for old v6 bookmarks/Continue Watching!
+        val itemHashSuffix = itemId.substringAfterLast('_', "")
+        val item = catalog.firstOrNull { it.id == itemId }
+            ?: if (itemHashSuffix.isNotEmpty()) {
+                catalog.firstOrNull { it.id.endsWith("_$itemHashSuffix") }
+            } else null
+            ?: return null
 
         // Ensure TMDB enrichment on detail load for just this 1 item (never blocks on 40 others)
         if (prefs.tmdbEnrichEnabled && (item.posterUrl.isNullOrBlank() || item.plot.isNullOrBlank())) {

@@ -83,10 +83,15 @@ class KendiSunucumPrefs(context: Context) {
     fun isConfigured(): Boolean = resolvedServerUrl().isNotBlank()
 
     fun effectiveMode(): ServerMode {
-        if (serverMode != ServerMode.AUTO) return serverMode
         val u = resolvedServerUrl().lowercase(Locale.ROOT)
+        // Always route Apps Script bridge URLs (including 1905 short code) to JSON bridge mode
+        // even if the user manually tapped "Google Drive" in Settings!
+        if (u.contains("script.google.com") || u.contains("script.googleusercontent.com")) {
+            return ServerMode.JSON
+        }
+        if (serverMode != ServerMode.AUTO) return serverMode
         return when {
-            u.contains("script.google.com") || u.contains("script.googleusercontent.com") || u.endsWith(".json") -> ServerMode.JSON
+            u.endsWith(".json") -> ServerMode.JSON
             u.contains("drive.google.com") || (!u.startsWith("http") && u.length in 18..64 && u.all { it.isLetterOrDigit() || it == '-' || it == '_' }) -> ServerMode.DRIVE
             else -> ServerMode.WEBDAV_HTTP
         }

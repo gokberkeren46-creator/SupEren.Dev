@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.RepositoryManager
 import kotlinx.coroutines.CoroutineScope
@@ -67,7 +68,13 @@ object HesapDialog {
             setTextColor(Color.WHITE)
         })
         val localRepoCount = try { RepositoryManager.getRepositories().size } catch (_: Throwable) { 0 }
-        val localPluginCount = try { PluginManager.getPluginsOnline().size } catch (_: Throwable) { 0 }
+        val localPluginCount = try {
+            var cnt = 0
+            for (p in PluginManager.getPluginsOnline()) {
+                if (!HesapSyncEngine.isDeprecatedPlugin(p.internalName, p.filePath)) cnt++
+            }
+            cnt
+        } catch (_: Throwable) { 0 }
         titleCol.addView(TextView(activity).apply {
             text = "Bu cihazda: $localRepoCount depo • $localPluginCount aktif eklenti"
             textSize = 12f
@@ -433,7 +440,7 @@ object HesapDialog {
                 if (report.cloudStreamRestored) {
                     parts.add("${report.csSettingsCount} CS ayarı + ${report.csDataStoreCount} kitaplık/hesap")
                 } else if (prefs.includeCloudStreamSettings) {
-                    parts.add("Not: Bu yedekte CS ayarı yok (kaynak cihazda v5 ile tekrar yedekleyin)")
+                    parts.add("Not: Bu yedekte CS ayarı yok (kaynak cihazda güncel sürümle tekrar yedekleyin)")
                 }
                 if (report.settingsRestored) {
                     parts.add("${report.supErenFilesCount} SupEren ayarı")
@@ -446,6 +453,7 @@ object HesapDialog {
                     Toast.makeText(activity.applicationContext, summary, Toast.LENGTH_LONG).show()
                     Handler(Looper.getMainLooper()).postDelayed({
                         try { dialog.dismiss() } catch (_: Throwable) {}
+                        try { CommonActivity.loadThemes(activity) } catch (_: Throwable) {}
                         try { activity.recreate() } catch (_: Throwable) {}
                     }, 900L)
                 }

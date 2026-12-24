@@ -80,6 +80,9 @@ class PlayerHook(private val roomManager: RoomManager) {
     private var nextDriftActionAllowedMs: Long = 0L
 
     @Volatile
+    private var initialRoomSyncDone: Boolean = false
+
+    @Volatile
     private var lastAppliedRemoteSourceName: String = ""
 
     @Volatile
@@ -229,6 +232,8 @@ class PlayerHook(private val roomManager: RoomManager) {
         lastObservedSourceName = extractCurrentSourceName(fragment)
         targetBaseSpeed = iPlayer.getPlaybackSpeed().coerceIn(0.25f, 4.0f)
         nextDriftActionAllowedMs = 0L
+        initialRoomSyncDone = false
+        latestSyncState = roomManager.uiState.value.latestState
 
         (fragment.view as? ViewGroup)?.let { rootView ->
             emojiOverlay.attach(rootView)
@@ -250,6 +255,7 @@ class PlayerHook(private val roomManager: RoomManager) {
         lastObservedPositionMs = -1L
         lastObservedSourceName = ""
         nextDriftActionAllowedMs = 0L
+        initialRoomSyncDone = false
     }
 
     private fun detachExoListenerOnly() {
@@ -373,7 +379,10 @@ class PlayerHook(private val roomManager: RoomManager) {
                     metaAttempted = publishCurrentMediaIfNeeded(fragment)
                 }
 
-                if (!roomManager.isInRoom()) continue
+                if (!roomManager.isInRoom()) {
+                    initialRoomSyncDone = false
+                    continue
+                }
 
                 val status = fragment.currentPlayerStatus
                 // CRITICAL: Completely ignore buffering/ended states so temporary buffering NEVER pauses or seeks!
@@ -391,6 +400,27 @@ class PlayerHook(private val roomManager: RoomManager) {
                     lastObservedPositionMs = currentPos
                     if (currentSource.isNotBlank()) lastObservedSourceName = currentSource
                     continue
+                }
+
+                // 0. One-time initial room alignment when opening a video into an already-active room
+                // (Prevents a late joiner starting at 00:00 from pulling an ongoing movie back to 00:00!)
+                if (!initialRoomSyncDone) {
+                    initialRoomSyncDone = true
+                    val initSync = latestSyncState ?: roomManager.uiState.value.latestState
+                    if (initSync != null && initSync.by.isNotBlank() && initSync.by != roomManager.clientId && initSync.seq > 0L) {
+                        latestSyncState = initSync
+                        applyRemoteState(initSync.copy(explicitSeek = true), roomManager.memberName(initSync.by))
+                        continue
+                    } else if (currentPlaying && (initSync == null || initSync.seq == 0L)) {
+                        publishLocalState(
+                            playing = true,
+                            positionMs = currentPos,
+                            speed = targetBaseSpeed,
+                            sourceName = currentSource,
+                            explicitSeek = false
+                        )
+                        continue
+                    }
                 }
 
                 // 1. Detect local mirror/source switch

@@ -24,6 +24,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.lagradost.cloudstream3.utils.DataStore
 import java.lang.ref.WeakReference
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -62,6 +63,12 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     private fun checkTvMode(ctx: Context): Boolean {
         val uiMode = ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        val layoutPref = try {
+            with(DataStore) { ctx.getDefaultSharedPrefs() }.getInt("app_layout_key", -1)
+        } catch (_: Throwable) {
+            -1
+        }
+        if (layoutPref == 1 || layoutPref == 2) return true
         val pm = ctx.packageManager
         return pm.hasSystemFeature("android.software.leanback") ||
             !pm.hasSystemFeature("android.hardware.touchscreen")
@@ -270,24 +277,73 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         proxyWindowCallback = null
     }
 
+    private fun focusedEmojiIndex(bar: LinearLayout): Int {
+        for (i in 0 until bar.childCount) {
+            if (bar.getChildAt(i)?.hasFocus() == true) return i
+        }
+        return -1
+    }
+
     private fun handleInterceptedKeyEvent(event: KeyEvent): Boolean {
         if (!isTvDevice || !roomManager.isInRoom()) return false
+
+        // When emoji picker is open, intercept navigation/confirm/back BEFORE CommonActivity/FullScreenPlayer
+        // so OK never toggles Play/Pause, Left/Right never seeks video, and Back never exits the player!
+        val bar = pickerBar
+        if (bar != null && bar.visibility == View.VISIBLE) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        upLongPressConsumed = false
+                    } else if (event.action == KeyEvent.ACTION_DOWN) {
+                        resetHideTimer()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && bar.childCount > 0) {
+                        val cur = focusedEmojiIndex(bar).let { if (it < 0) 0 else it }
+                        val next = if (cur > 0) cur - 1 else bar.childCount - 1
+                        bar.getChildAt(next)?.requestFocus()
+                        resetHideTimer()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && bar.childCount > 0) {
+                        val cur = focusedEmojiIndex(bar).let { if (it < 0) 0 else it }
+                        val next = if (cur < bar.childCount - 1) cur + 1 else 0
+                        bar.getChildAt(next)?.requestFocus()
+                        resetHideTimer()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.action == KeyEvent.ACTION_UP && bar.childCount > 0) {
+                        val idx = focusedEmojiIndex(bar).let { if (it < 0) 0 else it }
+                        bar.getChildAt(idx)?.performClick()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_ESCAPE,
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                        hidePicker(restoreFocus = false)
+                    }
+                    return true
+                }
+            }
+            return false
+        }
+
         if (event.keyCode != KeyEvent.KEYCODE_DPAD_UP) {
             if (upHoldRunnable != null) {
                 upHoldRunnable?.let { mainHandler.removeCallbacks(it) }
                 upHoldRunnable = null
                 upLongPressConsumed = false
-            }
-            return false
-        }
-
-        // When picker is already open, let the emoji buttons handle keys directly
-        if (pickerBar?.visibility == View.VISIBLE) {
-            if (upLongPressConsumed) {
-                if (event.action == KeyEvent.ACTION_UP) {
-                    upLongPressConsumed = false
-                }
-                return true
             }
             return false
         }
@@ -342,6 +398,9 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             restoreSavedFocusBridge(parent)
             return
         }
+
+        // Reset previous dynamic right-focus bindings first so newly revealed buttons (e.g. tracks/skip) are never skipped
+        restoreSavedFocusBridge(parent)
 
         // Ensure window hook stays active if CloudStream replaced anything
         findActivity(ctx)?.window?.let { win ->

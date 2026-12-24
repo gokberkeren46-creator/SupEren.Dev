@@ -102,6 +102,8 @@ tasks.matching { it.name == "makePluginsJson" }.configureEach {
                 .replace("\"name\":\"NeIzlesem\"", "\"name\":\"Ne İzlesem\"")
                 .replace("\"name\": \"KendiSunucum\"", "\"name\": \"Depo.Ren\"")
                 .replace("\"name\":\"KendiSunucum\"", "\"name\":\"Depo.Ren\"")
+                .replace("\"name\": \"HesapRen\"", "\"name\": \"Hesap.Ren\"")
+                .replace("\"name\":\"HesapRen\"", "\"name\":\"Hesap.Ren\"")
             jsonFile.writeText(updated, Charsets.UTF_8)
         }
     }

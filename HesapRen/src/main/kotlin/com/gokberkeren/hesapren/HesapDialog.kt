@@ -203,19 +203,21 @@ object HesapDialog {
         var deleteConfirmKey: String? = null
         var busy = false
 
-        lateinit var btnDelete: TextView
-        lateinit var btnRestore: TextView
+        var btnDelete: TextView? = null
+        var btnRestore: TextView? = null
 
         fun resetDeleteConfirm() {
             deleteConfirmKey = null
-            btnDelete.text = "🗑️ Seçili Yedeği Sil"
-            btnDelete.background = chipBg(false, d)
-            btnDelete.setTextColor(Color.parseColor("#CBD5E1"))
+            btnDelete?.let { b ->
+                b.text = "🗑️ Seçili Yedeği Sil"
+                b.background = chipBg(false, d)
+                b.setTextColor(Color.parseColor("#CBD5E1"))
+            }
         }
 
         fun updateSelectionButtons() {
             val sel = selectedDevice
-            btnRestore.text = if (sel != null) "⬇️ '${sel.displayName}' Kur" else "⬇️ Seçili Yedekten Kur"
+            btnRestore?.text = if (sel != null) "⬇️ '${sel.displayName}' Kur" else "⬇️ Seçili Yedekten Kur"
             if (deleteConfirmKey != sel?.deviceKey) {
                 resetDeleteConfirm()
             }
@@ -250,7 +252,7 @@ object HesapDialog {
                 val rowView = TextView(activity).apply {
                     text = "$prefix${item.displayName}$mineTag\n   ${item.repoCount} depo • ${item.pluginCount} eklenti$settingsTag$timeTag"
                     textSize = 12.2f
-                    setTypeface(if (isSel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT)
+                    typeface = if (isSel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     setTextColor(if (isSel) Color.WHITE else Color.parseColor("#CBD5E1"))
                     setPadding(dp(10), dp(8), dp(10), dp(8))
                     isFocusable = true
@@ -354,7 +356,7 @@ object HesapDialog {
             }
         }
 
-        btnRestore = makeChip(activity, "⬇️ Seçili Yedekten Kur", true, d) {
+        val restoreBtnView = makeChip(activity, "⬇️ Seçili Yedekten Kur", true, d) {
             if (busy) return@makeChip
             saveInputs()
             if (!prefs.isConfigured()) {
@@ -389,11 +391,12 @@ object HesapDialog {
                 }
             }
         }
+        btnRestore = restoreBtnView
 
         actionsRow.addView(btnBackup, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(8)
         })
-        actionsRow.addView(btnRestore, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+        actionsRow.addView(restoreBtnView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
         card.addView(actionsRow)
 
         // Secondary row: Refresh + 2-tap confirm Delete
@@ -411,7 +414,7 @@ object HesapDialog {
             }
         }
 
-        btnDelete = makeChip(activity, "🗑️ Seçili Yedeği Sil", false, d) {
+        val deleteBtnView = makeChip(activity, "🗑️ Seçili Yedeği Sil", false, d) {
             if (busy) return@makeChip
             val target = selectedDevice
             if (target == null) {
@@ -421,9 +424,11 @@ object HesapDialog {
             }
             if (deleteConfirmKey != target.deviceKey) {
                 deleteConfirmKey = target.deviceKey
-                btnDelete.text = "⚠️ Emin misin? Tekrar Bas"
-                btnDelete.background = dangerChipBg(d)
-                btnDelete.setTextColor(Color.WHITE)
+                btnDelete?.let { b ->
+                    b.text = "⚠️ Emin misin? Tekrar Bas"
+                    b.background = dangerChipBg(d)
+                    b.setTextColor(Color.WHITE)
+                }
                 tvStatus.setTextColor(Color.parseColor("#FBBF24"))
                 tvStatus.text = "'${target.displayName}' bulut yedeğini kalıcı silmek için tekrar basın."
                 return@makeChip
@@ -446,22 +451,21 @@ object HesapDialog {
                 }
             }
         }
+        btnDelete = deleteBtnView
 
         secondaryRow.addView(btnCheck, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
             marginEnd = dp(8)
         })
-        secondaryRow.addView(btnDelete, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        secondaryRow.addView(deleteBtnView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(secondaryRow)
 
         dialog.setContentView(ScrollView(activity).apply { addView(card) })
         val screenW = activity.resources.displayMetrics.widthPixels
-        dialog.window?.setLayout((screenW * 0.92f).toInt().coerceMost(dp(580)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.window?.setLayout((screenW * 0.92f).toInt().coerceAtMost(dp(580)), ViewGroup.LayoutParams.WRAP_CONTENT)
         dialog.show()
 
         refreshCloudList()
     }
-
-    private fun Int.coerceMost(max: Int): Int = if (this > max) max else this
 
     private fun makeLabel(activity: Activity, text: String, d: Float): TextView {
         fun dp(v: Int) = (v * d).toInt()

@@ -111,7 +111,7 @@ class HesapSyncEngine(
                     )
                 }
                 out.sortByDescending { it.updatedAtMs }
-                Result.success(out)
+                Result.success<List<CloudDeviceSummary>>(out)
             }
         } catch (t: Throwable) {
             Result.failure(IllegalStateException("Bağlantı hatası: ${t.message ?: "çevrimdışı"}"))
@@ -146,7 +146,7 @@ class HesapSyncEngine(
                     }
                     val body = resp.body?.string()?.trim().orEmpty()
                     if (body.isBlank() || body == "null") {
-                        return@withContext Result.success(null)
+                        return@withContext Result.success<CloudDeviceSummary?>(null)
                     }
                     val obj = JSONObject(body)
                     val displayName = obj.optString("displayName", deviceKey)

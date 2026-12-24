@@ -1,4 +1,4 @@
-﻿package com.gokberkeren.birlikteizle
+package com.gokberkeren.birlikteizle
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -31,12 +31,12 @@ import kotlin.random.Random
 
 /**
  * Lightweight programmatic overlay attached to the active player screen:
- * - Bottom-right `ğŸ˜Š` trigger + horizontal emoji picker bar above seekbar on both TV & Tablet/Phone.
+ * - Bottom-right 😊 trigger + horizontal emoji picker bar above seekbar on both TV & Tablet/Phone.
  * - On Android TV:
- *   1) Long-pressing DPAD_UP (`â–²` basÄ±lÄ± tutma >= 380ms) opens the emoji strip immediately
+ *   1) Long-pressing DPAD_UP (>= 380ms) opens the emoji strip immediately
  *      even while CloudStream's player control bar is hidden (zero auto-hide race!).
  *   2) When CloudStream's bottom control bar IS open, dynamically bridges `nextFocusRightId`
- *      from the rightmost visible control button (and `player_ffwd`) to `ğŸ˜Š`, and Left back.
+ *      from the rightmost visible control button (and `player_ffwd`) to 😊, and Left back.
  * - Picker auto-hide timer is 12 seconds and resets on every D-pad move / focus change.
  */
 class EmojiOverlay(private val roomManager: RoomManager) {
@@ -160,7 +160,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             bar.addView(btn)
         }
 
-        // Bottom-right controls row `[ picker bar ] [ ğŸ˜Š trigger ]` above seekbar on BOTH TV and Tablet/Phone
+        // Bottom-right controls row `[ picker bar ] [ 😊 trigger ]` above seekbar on BOTH TV and Tablet/Phone
         val controlsRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -177,7 +177,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         val triggerSize = if (isTvDevice) dp(48) else dp(42)
         val trigger = TextView(ctx).apply {
             id = View.generateViewId()
-            text = "ğŸ˜Š"
+            text = TRIGGER_EMOJI
             textSize = if (isTvDevice) 21f else 19f
             gravity = Gravity.CENTER
             alpha = 0.78f
@@ -371,7 +371,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             trigger.nextFocusDownId = rightmostBottomBtn.id
         }
 
-        // Also bridge center Fast-Forward button (`player_ffwd`) -> Right jumps to ğŸ˜Š instead of wrapping to Rewind
+        // Also bridge center Fast-Forward button (`player_ffwd`) -> Right jumps to 😊 instead of wrapping to Rewind
         val ffwdId = ctx.resources.getIdentifier("player_ffwd", "id", pkg)
         if (ffwdId != 0) {
             val ffwd = parent.findViewById<View>(ffwdId)
@@ -558,7 +558,18 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     companion object {
         private const val PICKER_TIMEOUT_MS = 12_000L
         private const val LONG_PRESS_UP_MS = 380L
-        private val QUICK_EMOJIS = listOf("ğŸ˜‚", "â¤ï¸", "ğŸ”¥", "ğŸ’€", "ğŸ˜±", "ğŸ˜­", "ğŸ¤¬", "ğŸ¤¯")
+        // Explicit UTF-16 surrogate escapes so NO editor/shell encoding can EVER corrupt emojis again!
+        private const val TRIGGER_EMOJI = "\uD83D\uDE0A" // 😊
+        private val QUICK_EMOJIS = listOf(
+            "\uD83D\uDE02", // 😂
+            "\u2764\uFE0F", // ❤️
+            "\uD83D\uDD25", // 🔥
+            "\uD83D\uDC80", // 💀
+            "\uD83D\uDE31", // 😱
+            "\uD83D\uDE2D", // 😭
+            "\uD83E\uDD2C", // 🤬
+            "\uD83E\uDD2F"  // 🤯
+        )
         private val BOTTOM_BAR_RIGHT_CANDIDATES = listOf(
             "player_skip_episode",
             "player_skip_op",

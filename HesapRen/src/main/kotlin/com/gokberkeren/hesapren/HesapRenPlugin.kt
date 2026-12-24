@@ -88,7 +88,7 @@ class HesapRenPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Hesap.Ren v8 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
+        Log.i(TAG, "Hesap.Ren v9 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
     }
 
     override fun beforeUnload() {

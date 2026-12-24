@@ -588,9 +588,9 @@ class HesapSyncEngine(
         val csSettingsArr = if (prefs.includeCloudStreamSettings) exportPrefArray(getCsDefaultPrefs()) else null
         val csDataStoreArr = if (prefs.includeCloudStreamSettings) exportPrefArray(getCsDataStorePrefs()) else null
         fpBuilder.append("|cs:")
-        if (csSettingsArr != null) appendPrefArrayFingerprint(csSettingsArr, fpBuilder) else fpBuilder.append("off")
+        if (csSettingsArr != null) appendPrefArrayFingerprint(csSettingsArr, fpBuilder, isDataStore = false) else fpBuilder.append("off")
         fpBuilder.append("|ds:")
-        if (csDataStoreArr != null) appendPrefArrayFingerprint(csDataStoreArr, fpBuilder) else fpBuilder.append("off")
+        if (csDataStoreArr != null) appendPrefArrayFingerprint(csDataStoreArr, fpBuilder, isDataStore = true) else fpBuilder.append("off")
 
         return LocalSnapshot(
             reposArr = reposArr,
@@ -713,10 +713,29 @@ class HesapSyncEngine(
         return count
     }
 
-    private fun appendPrefArrayFingerprint(arr: JSONArray, sb: StringBuilder) {
+    private fun isVolatileSupErenPrefKey(key: String): Boolean {
+        val lower = key.lowercase(Locale.ROOT)
+        return lower == "last_summary" || lower.startsWith("last_") || lower.endsWith("_ts")
+    }
+
+    private fun isVolatileFingerprintKey(key: String, isDataStore: Boolean): Boolean {
+        val lower = key.lowercase(Locale.ROOT)
+        if (lower.contains("search_query")) return true
+        if (!isDataStore) return false
+        return VOLATILE_DATASTORE_FINGERPRINT_PARTS.any { lower.contains(it) }
+    }
+
+    private fun appendPrefArrayFingerprint(arr: JSONArray, sb: StringBuilder, isDataStore: Boolean) {
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            sb.append(item.optString("k")).append('=').append(item.optString("t")).append(':').append(item.opt("v")).append(';')
+            val k = item.optString("k", "")
+            if (k.isBlank() || isVolatileFingerprintKey(k, isDataStore)) continue
+            var rawVal = item.opt("v")?.toString().orEmpty()
+            if (isDataStore && k.contains("result_watch_state_data", ignoreCase = true)) {
+                // Ignore Senkron's updatedTime touch so only real bookmark add/remove/category changes trigger backup
+                rawVal = UPDATED_TIME_REGEX.replace(rawVal, "")
+            }
+            sb.append(k).append('=').append(item.optString("t")).append(':').append(rawVal).append(';')
         }
     }
 
@@ -733,6 +752,7 @@ class HesapSyncEngine(
             while (kit.hasNext()) keys.add(kit.next())
             keys.sort()
             for (k in keys) {
+                if (isVolatileSupErenPrefKey(k)) continue
                 val typed = fObj.optJSONObject(k) ?: continue
                 sb.append(k).append('=').append(typed.optString("t")).append(':').append(typed.opt("v")).append(',')
             }
@@ -861,6 +881,24 @@ class HesapSyncEngine(
         )
         private val SKIPPED_DEVICE_KEYS = setOf("device_id", "client_id", "device_label")
         private val DEPRECATED_PLUGINS = setOf("hizlikaynak", "bitrategoster", "introatla", "hiztesti")
+        private val UPDATED_TIME_REGEX = Regex("\"updatedTime\"\\s*:\\s*\\d+")
+
+        // Keys that STILL get backed up inside cloudStreamDataStore when a backup runs,
+        // but are ignored when computing the auto-backup diff hash so watching/searching/Senkron never triggers a false backup on every launch!
+        private val VOLATILE_DATASTORE_FINGERPRINT_PARTS = listOf(
+            "download_header_cache",
+            "video_watch_state",
+            "result_episode",
+            "result_season",
+            "result_dub",
+            "search_history",
+            "playback_speed",
+            "current_home_page",
+            "home_bookmarked_last_list",
+            "has_shown",
+            "github_tag",
+            "auto_update"
+        )
 
         fun isDeprecatedPlugin(internalName: String, filePath: String = ""): Boolean {
             val nk = internalName.trim().lowercase(Locale.ROOT)

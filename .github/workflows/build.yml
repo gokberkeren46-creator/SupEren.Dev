@@ -50,9 +50,15 @@ jobs:
           set +e
           ./gradlew make makePluginsJson > /tmp/gradle.log 2>&1
           STATUS=$?
+          if [ $STATUS -ne 0 ] && ! grep -q "^e: " /tmp/gradle.log; then
+            echo "Transient Gradle/JitPack failure detected; retrying once in 5s..."
+            sleep 5
+            ./gradlew make makePluginsJson > /tmp/gradle.log 2>&1
+            STATUS=$?
+          fi
           cat /tmp/gradle.log
           if [ $STATUS -ne 0 ]; then
-            grep -E "^e: |FAILED|Exception|Error:" /tmp/gradle.log | tail -n 15 | sed 's/^/::error::/'
+            awk '/^e: |FAILED|What went wrong:/{p=1;c=5} p&&c-->0{print "::error::"$0}' /tmp/gradle.log | tail -n 18
             exit $STATUS
           fi
           set -e

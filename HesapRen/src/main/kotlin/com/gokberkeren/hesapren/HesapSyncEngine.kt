@@ -428,7 +428,7 @@ class HesapSyncEngine(
                     if (internalName.isBlank()) continue
                     val nk = internalName.lowercase(Locale.ROOT)
 
-                    if (nk == "hesapren") {
+                    if (nk == "hesapren" || isDeprecatedPlugin(nk)) {
                         skipped++
                         continue
                     }
@@ -561,6 +561,7 @@ class HesapSyncEngine(
         val seenPlugins = HashSet<String>()
         for (p in installedPlugins) {
             val nameKey = p.internalName.lowercase(Locale.ROOT)
+            if (isDeprecatedPlugin(nameKey, p.filePath)) continue
             val pUrl = p.url?.takeIf { it.startsWith("http") } ?: pluginToDownloadUrl[nameKey].orEmpty()
             val repoUrl = pluginToRepoUrl["$nameKey|$pUrl"] ?: pluginToRepoUrl[nameKey].orEmpty()
             val dedupeKey = "$nameKey|$repoUrl"
@@ -859,5 +860,13 @@ class HesapSyncEngine(
             "superen_tema_prefs"
         )
         private val SKIPPED_DEVICE_KEYS = setOf("device_id", "client_id", "device_label")
+        private val DEPRECATED_PLUGINS = setOf("hizlikaynak", "bitrategoster", "introatla", "hiztesti")
+
+        fun isDeprecatedPlugin(internalName: String, filePath: String = ""): Boolean {
+            val nk = internalName.trim().lowercase(Locale.ROOT)
+            if (nk in DEPRECATED_PLUGINS) return true
+            val fp = filePath.lowercase(Locale.ROOT)
+            return fp.isNotEmpty() && DEPRECATED_PLUGINS.any { fp.contains(it) }
+        }
     }
 }

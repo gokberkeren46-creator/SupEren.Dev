@@ -9,6 +9,8 @@ import android.widget.Toast
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
+import com.lagradost.cloudstream3.plugins.PluginManager
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,6 +49,19 @@ class HesapRenPlugin : Plugin() {
             }
         }
 
+        // Purge retired plugins (HizliKaynak, BitrateGoster, IntroAtla, HizTesti) if leftover on device
+        pluginScope.launch {
+            try {
+                val all = PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList()
+                for (p in all) {
+                    if (HesapSyncEngine.isDeprecatedPlugin(p.internalName, p.filePath)) {
+                        PluginManager.deletePlugin(File(p.filePath))
+                        Log.i(TAG, "Removed deprecated plugin: ${p.internalName}")
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
         // Run once per CloudStream app launch if enabled & configured
         if (prefs.autoBackupOnStart && prefs.isConfigured() && ranThisSession.compareAndSet(false, true)) {
             autoJob = pluginScope.launch {
@@ -68,7 +83,7 @@ class HesapRenPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Hesap.Ren v5 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
+        Log.i(TAG, "Hesap.Ren v6 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
     }
 
     override fun beforeUnload() {

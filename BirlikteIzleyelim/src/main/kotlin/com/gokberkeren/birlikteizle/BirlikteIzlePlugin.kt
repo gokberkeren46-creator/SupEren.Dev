@@ -7,6 +7,12 @@ import android.util.Base64
 import android.util.Log
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
+import com.lagradost.cloudstream3.plugins.PluginManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.File
 
 @CloudstreamPlugin
 class BirlikteIzlePlugin : Plugin() {
@@ -37,7 +43,23 @@ class BirlikteIzlePlugin : Plugin() {
             RoomDialog.show(targetCtx, manager)
         }
 
-        Log.i(TAG, "Birlikteİzleyelim loaded (clientId=${manager.clientId})")
+        // Automatically deactivate & delete legacy HizliKaynak (Kaynak Değiştir) if still installed locally so DPAD_UP long-press never clashes
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val all = PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList()
+                for (p in all) {
+                    if (p.internalName.equals("HizliKaynak", ignoreCase = true) ||
+                        p.filePath.contains("HizliKaynak", ignoreCase = true)
+                    ) {
+                        PluginManager.deletePlugin(File(p.filePath))
+                        Log.i(TAG, "Deactivated legacy HizliKaynak plugin: ${p.filePath}")
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        Log.i(TAG, "Birlikteİzleyelim v15 loaded (clientId=${manager.clientId})")
     }
 
     override fun beforeUnload() {

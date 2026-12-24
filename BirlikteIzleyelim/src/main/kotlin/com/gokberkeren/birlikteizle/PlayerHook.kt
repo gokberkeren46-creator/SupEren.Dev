@@ -40,7 +40,8 @@ import kotlin.math.abs
 /**
  * Hooks CloudStream player lifecycle using live fragment.player and CSPlayerLoading
  * (ignoring IsBuffering/IsEnded to prevent false pauses or pull-backs),
- * smooth ±5% micro-speed sync (0.8s–15s), speed & mirror sync, and floating emojis.
+ * fixed-speed playback (zero ±5% micro-speed AudioTrack desync),
+ * "lagging viewer wins" automatic drift pull-back (>5s), speed & mirror sync, and floating emojis.
  */
 class PlayerHook(private val roomManager: RoomManager) {
 
@@ -76,10 +77,7 @@ class PlayerHook(private val roomManager: RoomManager) {
     private var targetBaseSpeed: Float = 1.0f
 
     @Volatile
-    private var isNudgingSpeed: Boolean = false
-
-    @Volatile
-    private var lastAppliedNudgeSpeed: Float = 1.0f
+    private var nextDriftActionAllowedMs: Long = 0L
 
     @Volatile
     private var lastAppliedRemoteSourceName: String = ""
@@ -230,7 +228,7 @@ class PlayerHook(private val roomManager: RoomManager) {
         lastObservedPositionMs = iPlayer.getPosition() ?: 0L
         lastObservedSourceName = extractCurrentSourceName(fragment)
         targetBaseSpeed = iPlayer.getPlaybackSpeed().coerceIn(0.25f, 4.0f)
-        isNudgingSpeed = false
+        nextDriftActionAllowedMs = 0L
 
         (fragment.view as? ViewGroup)?.let { rootView ->
             emojiOverlay.attach(rootView)
@@ -251,7 +249,7 @@ class PlayerHook(private val roomManager: RoomManager) {
         lastStableStatus = null
         lastObservedPositionMs = -1L
         lastObservedSourceName = ""
-        isNudgingSpeed = false
+        nextDriftActionAllowedMs = 0L
     }
 
     private fun detachExoListenerOnly() {
@@ -411,10 +409,9 @@ class PlayerHook(private val roomManager: RoomManager) {
                     }
                 }
 
-                // 2. Detect local speed changes on live iPlayer (ignoring our own ±5% micro-nudge)
+                // 2. Detect explicit local speed changes on live iPlayer
                 val observedSpeed = iPlayer.getPlaybackSpeed().coerceIn(0.25f, 4.0f)
-                val isOurNudge = isNudgingSpeed && abs(observedSpeed - lastAppliedNudgeSpeed) < 0.02f
-                if (!isOurNudge && abs(observedSpeed - targetBaseSpeed) >= USER_SPEED_CHANGE_MIN_DELTA) {
+                if (abs(observedSpeed - targetBaseSpeed) >= USER_SPEED_CHANGE_MIN_DELTA) {
                     val inVerifyWindow = nowElapsed < verifySpeedUntilMs
                     if (inVerifyWindow && abs(observedSpeed - 1.0f) < 0.02f && abs(targetBaseSpeed - 1.0f) > 0.04f) {
                         // CloudStream reset speed to 1.0x during source reload; re-apply room speed
@@ -422,7 +419,6 @@ class PlayerHook(private val roomManager: RoomManager) {
                         applySpeedToPlayer(fragment, iPlayer, targetBaseSpeed)
                     } else {
                         targetBaseSpeed = observedSpeed
-                        isNudgingSpeed = false
                         publishLocalState(
                             playing = currentPlaying,
                             positionMs = currentPos,
@@ -464,41 +460,35 @@ class PlayerHook(private val roomManager: RoomManager) {
                     continue
                 }
 
-                // 4. Smooth drift control during active playback (zero cutting for 0.8s–15s!)
+                // 4. "Lagging viewer wins" automatic drift control (>5s) — zero speed nudging, zero AudioTrack desync!
                 val sync = latestSyncState ?: continue
-                if (sync.playing && currentPlaying && sync.updatedAt > 0L) {
+                if (sync.playing && currentPlaying && sync.updatedAt > 0L && nowElapsed >= nextDriftActionAllowedMs) {
                     val elapsed = (roomManager.estimatedServerNowMs() - sync.updatedAt).coerceAtLeast(0L)
                     val expectedPos = sync.position + (elapsed * sync.speed).toLong()
                     val duration = iPlayer.getDuration() ?: Long.MAX_VALUE
                     if (expectedPos >= duration) continue
 
-                    val drift = expectedPos - currentPos // >0: behind; <0: ahead
-                    val absDrift = abs(drift)
+                    val drift = expectedPos - currentPos // >0: THIS device is BEHIND; <0: THIS device is AHEAD
 
-                    when {
-                        absDrift > HARD_SEEK_DRIFT_MS -> {
-                            // Only hard-seek on huge desync (>15s)
-                            resetSpeedNudge(iPlayer)
-                            suppressFor(SUPPRESS_WINDOW_MS)
-                            iPlayer.seekTo(expectedPos, PlayerEventSource.Sync)
-                            lastObservedPositionMs = expectedPos
-                        }
-                        absDrift > NUDGE_START_DRIFT_MS -> {
-                            // Smooth ±5% micro-speed adjustment (0.8s–15s): zero cutting!
-                            val factor = if (drift > 0L) NUDGE_FAST_FACTOR else NUDGE_SLOW_FACTOR
-                            val nudgedSpeed = (targetBaseSpeed * factor).coerceIn(0.25f, 3.5f)
-                            if (abs(iPlayer.getPlaybackSpeed() - nudgedSpeed) > 0.01f) {
-                                isNudgingSpeed = true
-                                lastAppliedNudgeSpeed = nudgedSpeed
-                                iPlayer.setPlaybackSpeed(nudgedSpeed)
-                            }
-                        }
-                        absDrift < NUDGE_STOP_DRIFT_MS && isNudgingSpeed -> {
-                            resetSpeedNudge(iPlayer)
-                        }
+                    if (drift > DRIFT_PULLBACK_THRESHOLD_MS) {
+                        // This device lagged >5s behind: NEVER skip forward over unwatched scenes!
+                        // Publish our real position so the ahead viewer steps back to match us.
+                        nextDriftActionAllowedMs = nowElapsed + DRIFT_COOLDOWN_MS
+                        publishLocalState(
+                            playing = true,
+                            positionMs = currentPos,
+                            speed = targetBaseSpeed,
+                            sourceName = currentSource,
+                            explicitSeek = false
+                        )
+                    } else if (-drift > DRIFT_PULLBACK_THRESHOLD_MS && sync.by != roomManager.clientId) {
+                        // This device is >5s ahead of a remote lagging viewer: step back to wait for them.
+                        val safeTarget = expectedPos.coerceAtLeast(0L)
+                        nextDriftActionAllowedMs = nowElapsed + DRIFT_COOLDOWN_MS
+                        suppressFor(SUPPRESS_WINDOW_MS)
+                        iPlayer.seekTo(safeTarget, PlayerEventSource.Sync)
+                        lastObservedPositionMs = safeTarget
                     }
-                } else if (isNudgingSpeed) {
-                    resetSpeedNudge(iPlayer)
                 }
             }
         }
@@ -516,15 +506,6 @@ class PlayerHook(private val roomManager: RoomManager) {
                 }
             } catch (_: Throwable) {
             }
-        }
-    }
-
-    private fun resetSpeedNudge(iPlayer: IPlayer) {
-        if (!isNudgingSpeed) return
-        isNudgingSpeed = false
-        lastAppliedNudgeSpeed = targetBaseSpeed
-        if (abs(iPlayer.getPlaybackSpeed() - targetBaseSpeed) > 0.01f) {
-            iPlayer.setPlaybackSpeed(targetBaseSpeed)
         }
     }
 
@@ -574,7 +555,6 @@ class PlayerHook(private val roomManager: RoomManager) {
         val pos = player.getPosition() ?: return
         val playing = (fragment.currentPlayerStatus != CSPlayerLoading.IsPaused)
         val src = extractCurrentSourceName(fragment)
-        resetSpeedNudge(player)
         publishLocalState(
             playing = playing,
             positionMs = pos,
@@ -586,7 +566,6 @@ class PlayerHook(private val roomManager: RoomManager) {
 
     private fun onLocalSpeedChanged(newSpeed: Float) {
         if (!roomManager.isInRoom() || isSuppressed()) return
-        if (isNudgingSpeed && abs(newSpeed - lastAppliedNudgeSpeed) < 0.02f) return
         if (abs(newSpeed - targetBaseSpeed) < USER_SPEED_CHANGE_MIN_DELTA) return
 
         val fragment = activePlayerFragmentRef?.get() ?: return
@@ -595,7 +574,6 @@ class PlayerHook(private val roomManager: RoomManager) {
         val playing = (fragment.currentPlayerStatus != CSPlayerLoading.IsPaused)
         val src = extractCurrentSourceName(fragment)
         targetBaseSpeed = newSpeed
-        isNudgingSpeed = false
         publishLocalState(
             playing = playing,
             positionMs = pos,
@@ -620,7 +598,6 @@ class PlayerHook(private val roomManager: RoomManager) {
         val speedChanged = abs(state.speed - targetBaseSpeed) >= 0.03f
         if (speedChanged) {
             targetBaseSpeed = state.speed
-            isNudgingSpeed = false
             suppressFor(SUPPRESS_WINDOW_MS)
             applySpeedToPlayer(fragment, player, state.speed)
             val speedStr = String.format(Locale.US, "%.2gx", state.speed)
@@ -651,12 +628,13 @@ class PlayerHook(private val roomManager: RoomManager) {
         val currentPlaying = (fragment.currentPlayerStatus != CSPlayerLoading.IsPaused)
         val playStateChanged = currentPlaying != state.playing
 
-        // Hard seek ONLY on explicit manual seek OR huge desync (>15s)
-        val shouldHardSeek = (state.explicitSeek && absDrift > EXPLICIT_SEEK_MIN_DRIFT_MS) ||
-            absDrift > HARD_SEEK_DRIFT_MS
+        // Bidirectional seek on explicit manual seek (>1.5s); otherwise ONLY pull ahead viewer BACK (>5s) to lagging viewer!
+        val isExplicitManualSeek = state.explicitSeek && absDrift > EXPLICIT_SEEK_MIN_DRIFT_MS
+        val isLagPullBack = !state.explicitSeek && (currentPos - targetPos) > DRIFT_PULLBACK_THRESHOLD_MS
+        val shouldSeek = isExplicitManualSeek || isLagPullBack
 
-        if (shouldHardSeek && targetPos < duration) {
-            resetSpeedNudge(player)
+        if (shouldSeek && targetPos < duration) {
+            nextDriftActionAllowedMs = SystemClock.elapsedRealtime() + DRIFT_COOLDOWN_MS
             suppressFor(SUPPRESS_WINDOW_MS)
             player.seekTo(targetPos, PlayerEventSource.Sync)
             lastObservedPositionMs = targetPos
@@ -672,7 +650,7 @@ class PlayerHook(private val roomManager: RoomManager) {
             }
             val statusMsg = if (state.playing) "$senderName oynattı" else "$senderName duraklattı"
             showToast(statusMsg)
-        } else if (shouldHardSeek) {
+        } else if (isExplicitManualSeek) {
             showToast("$senderName konumu eşitledi")
         }
     }
@@ -904,13 +882,10 @@ class PlayerHook(private val roomManager: RoomManager) {
         private const val POST_RESUME_VERIFY_MS = 5_000L
         private const val REMOTE_MEDIA_LOCK_MS = 15_000L
         private const val MONITOR_INTERVAL_MS = 1_000L
-        private const val NUDGE_START_DRIFT_MS = 800L
-        private const val NUDGE_STOP_DRIFT_MS = 400L
         private const val EXPLICIT_SEEK_MIN_DRIFT_MS = 1_500L
-        private const val HARD_SEEK_DRIFT_MS = 15_000L
+        private const val DRIFT_PULLBACK_THRESHOLD_MS = 5_000L
+        private const val DRIFT_COOLDOWN_MS = 8_000L
         private const val LOCAL_JUMP_THRESHOLD_MS = 5_000L
-        private const val NUDGE_FAST_FACTOR = 1.05f
-        private const val NUDGE_SLOW_FACTOR = 0.95f
         private const val USER_SPEED_CHANGE_MIN_DELTA = 0.04f
     }
 }

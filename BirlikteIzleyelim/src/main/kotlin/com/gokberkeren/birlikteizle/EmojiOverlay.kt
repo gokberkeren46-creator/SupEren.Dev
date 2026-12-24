@@ -4,8 +4,10 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -17,17 +19,25 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.lang.ref.WeakReference
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import kotlin.random.Random
 
 /**
  * Lightweight programmatic overlay attached to the active player screen:
- * - On BOTH Android TV and Tablet/Phone: Keeps a fast, always-accessible top-right `😊` trigger
- *   + horizontal emoji picker bar independent of CloudStream's player control bar timeout.
- * - Picker auto-hide timer is 12 seconds and resets whenever focus moves or D-pad keys are pressed.
+ * - Bottom-right `😊` trigger + horizontal emoji picker bar above seekbar on both TV & Tablet/Phone.
+ * - On Android TV:
+ *   1) Long-pressing DPAD_UP (`▲` basılı tutma >= 380ms) opens the emoji strip immediately
+ *      even while CloudStream's player control bar is hidden (zero auto-hide race!).
+ *   2) When CloudStream's bottom control bar IS open, dynamically bridges `nextFocusRightId`
+ *      from the rightmost visible control button (and `player_ffwd`) to `😊`, and Left back.
+ * - Picker auto-hide timer is 12 seconds and resets on every D-pad move / focus change.
  */
 class EmojiOverlay(private val roomManager: RoomManager) {
 
@@ -39,9 +49,28 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     private var isTvDevice: Boolean = false
     private var hidePickerRunnable: Runnable? = null
 
+    // TV Window.Callback long-press DPAD_UP hook state
+    private var hookedWindowRef: WeakReference<Window>? = null
+    private var originalWindowCallback: Window.Callback? = null
+    private var proxyWindowCallback: Window.Callback? = null
+    private var upHoldRunnable: Runnable? = null
+    private var upLongPressConsumed: Boolean = false
+
+    // Saved original nextFocusRightId values so we restore cleanly when leaving room / detaching
+    private val savedNextFocusRight = HashMap<Int, Int>()
+
     private fun checkTvMode(ctx: Context): Boolean {
         val uiMode = ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         return uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    private fun findActivity(ctx: Context?): Activity? {
+        var cur = ctx
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+        }
+        return null
     }
 
     fun attach(container: ViewGroup) {
@@ -108,7 +137,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
                             keyCode == KeyEvent.KEYCODE_ESCAPE ||
                             keyCode == KeyEvent.KEYCODE_DPAD_DOWN
                         ) {
-                            hidePicker(restoreFocus = true)
+                            hidePicker(restoreFocus = isTvDevice)
                             return@setOnKeyListener true
                         }
                         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
@@ -122,7 +151,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
                 }
                 setOnClickListener {
                     roomManager.sendReaction(emoji)
-                    hidePicker(restoreFocus = isTvDevice)
+                    hidePicker(restoreFocus = false)
                 }
             }
             bar.addView(btn)
@@ -144,6 +173,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
 
         val triggerSize = if (isTvDevice) dp(48) else dp(42)
         val trigger = TextView(ctx).apply {
+            id = View.generateViewId()
             text = "😊"
             textSize = if (isTvDevice) 21f else 19f
             gravity = Gravity.CENTER
@@ -174,13 +204,199 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         pickerBar = bar
         triggerBtn = trigger
 
+        if (isTvDevice) {
+            findActivity(ctx)?.window?.let { installWindowKeyHook(it) }
+        }
+
         updateVisibility()
+    }
+
+    private fun installWindowKeyHook(window: Window) {
+        val currentCb = window.callback ?: return
+        if (currentCb === proxyWindowCallback) return
+        uninstallWindowKeyHook()
+
+        var createdProxy: Any? = null
+        val proxy = Proxy.newProxyInstance(
+            Window.Callback::class.java.classLoader,
+            arrayOf(Window.Callback::class.java)
+        ) { _, method, args ->
+            if (method.declaringClass == Any::class.java) {
+                return@newProxyInstance when (method.name) {
+                    "equals" -> args?.getOrNull(0) === createdProxy
+                    "hashCode" -> System.identityHashCode(currentCb)
+                    "toString" -> "EmojiOverlayWindowCallback($currentCb)"
+                    else -> null
+                }
+            }
+            if (method.name == "dispatchKeyEvent" && args != null && args.isNotEmpty()) {
+                val event = args[0] as? KeyEvent
+                if (event != null && handleInterceptedKeyEvent(event)) {
+                    return@newProxyInstance true
+                }
+            }
+            try {
+                if (args == null) {
+                    method.invoke(currentCb)
+                } else {
+                    method.invoke(currentCb, *args)
+                }
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        } as Window.Callback
+        createdProxy = proxy
+
+        hookedWindowRef = WeakReference(window)
+        originalWindowCallback = currentCb
+        proxyWindowCallback = proxy
+        window.callback = proxy
+    }
+
+    private fun uninstallWindowKeyHook() {
+        upHoldRunnable?.let { mainHandler.removeCallbacks(it) }
+        upHoldRunnable = null
+        upLongPressConsumed = false
+
+        val win = hookedWindowRef?.get()
+        val orig = originalWindowCallback
+        val proxy = proxyWindowCallback
+        if (win != null && orig != null && win.callback === proxy) {
+            try {
+                win.callback = orig
+            } catch (_: Throwable) {
+            }
+        }
+        hookedWindowRef = null
+        originalWindowCallback = null
+        proxyWindowCallback = null
+    }
+
+    private fun handleInterceptedKeyEvent(event: KeyEvent): Boolean {
+        if (!isTvDevice || !roomManager.isInRoom()) return false
+        if (event.keyCode != KeyEvent.KEYCODE_DPAD_UP) return false
+
+        // When picker is already open, let the emoji buttons handle keys directly
+        if (pickerBar?.visibility == View.VISIBLE) {
+            if (upLongPressConsumed) {
+                if (event.action == KeyEvent.ACTION_UP || event.action == KeyEvent.ACTION_CANCEL) {
+                    upLongPressConsumed = false
+                }
+                return true
+            }
+            return false
+        }
+
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    upLongPressConsumed = false
+                    upHoldRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val r = Runnable {
+                        if (roomManager.isInRoom() && pickerBar?.visibility != View.VISIBLE) {
+                            upLongPressConsumed = true
+                            showPicker()
+                        }
+                    }
+                    upHoldRunnable = r
+                    mainHandler.postDelayed(r, LONG_PRESS_UP_MS)
+                    return false
+                } else {
+                    val heldMs = event.eventTime - event.downTime
+                    if (upLongPressConsumed || heldMs >= LONG_PRESS_UP_MS || event.repeatCount >= 1) {
+                        upHoldRunnable?.let { mainHandler.removeCallbacks(it) }
+                        upHoldRunnable = null
+                        if (!upLongPressConsumed) {
+                            upLongPressConsumed = true
+                            showPicker()
+                        }
+                        return true
+                    }
+                }
+            }
+            KeyEvent.ACTION_UP, KeyEvent.ACTION_CANCEL -> {
+                upHoldRunnable?.let { mainHandler.removeCallbacks(it) }
+                upHoldRunnable = null
+                if (upLongPressConsumed) {
+                    upLongPressConsumed = false
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun refreshTvFocusBridge(inRoom: Boolean) {
+        if (!isTvDevice) return
+        val parent = hostParent ?: return
+        val trigger = triggerBtn ?: return
+        val ctx = parent.context
+        val pkg = ctx.packageName
+
+        if (!inRoom) {
+            restoreSavedFocusBridge(parent)
+            return
+        }
+
+        // Ensure window hook stays active if CloudStream replaced anything
+        findActivity(ctx)?.window?.let { win ->
+            if (win.callback !== proxyWindowCallback) {
+                installWindowKeyHook(win)
+            }
+        }
+
+        // Find rightmost currently-visible button in CloudStream's bottom player bar
+        var rightmostBottomBtn: View? = null
+        for (idName in BOTTOM_BAR_RIGHT_CANDIDATES) {
+            val id = ctx.resources.getIdentifier(idName, "id", pkg)
+            if (id == 0) continue
+            val v = parent.findViewById<View>(id) ?: continue
+            if (v.visibility == View.VISIBLE && v.isShown && v.isFocusable) {
+                rightmostBottomBtn = v
+                break
+            }
+        }
+
+        if (rightmostBottomBtn != null) {
+            if (!savedNextFocusRight.containsKey(rightmostBottomBtn.id)) {
+                savedNextFocusRight[rightmostBottomBtn.id] = rightmostBottomBtn.nextFocusRightId
+            }
+            rightmostBottomBtn.nextFocusRightId = trigger.id
+            trigger.nextFocusLeftId = rightmostBottomBtn.id
+            trigger.nextFocusDownId = rightmostBottomBtn.id
+        }
+
+        // Also bridge center Fast-Forward button (`player_ffwd`) -> Right jumps to 😊 instead of wrapping to Rewind
+        val ffwdId = ctx.resources.getIdentifier("player_ffwd", "id", pkg)
+        if (ffwdId != 0) {
+            val ffwd = parent.findViewById<View>(ffwdId)
+            if (ffwd != null && ffwd.isFocusable) {
+                if (!savedNextFocusRight.containsKey(ffwd.id)) {
+                    savedNextFocusRight[ffwd.id] = ffwd.nextFocusRightId
+                }
+                ffwd.nextFocusRightId = trigger.id
+                if (rightmostBottomBtn == null) {
+                    trigger.nextFocusLeftId = ffwd.id
+                }
+            }
+        }
+    }
+
+    private fun restoreSavedFocusBridge(parent: ViewGroup) {
+        for ((viewId, origRightId) in savedNextFocusRight) {
+            try {
+                parent.findViewById<View>(viewId)?.nextFocusRightId = origRightId
+            } catch (_: Throwable) {
+            }
+        }
+        savedNextFocusRight.clear()
     }
 
     fun updateVisibility() {
         val inRoom = roomManager.isInRoom()
         val visible = if (inRoom) View.VISIBLE else View.GONE
         overlayRoot?.visibility = visible
+        refreshTvFocusBridge(inRoom)
         if (!inRoom) {
             hidePicker(restoreFocus = false)
         }
@@ -189,9 +405,14 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     fun detach() {
         hidePickerRunnable?.let { mainHandler.removeCallbacks(it) }
         hidePickerRunnable = null
+        uninstallWindowKeyHook()
+
+        val parent = hostParent
+        if (parent != null) {
+            restoreSavedFocusBridge(parent)
+        }
 
         val root = overlayRoot
-        val parent = hostParent
         if (root != null && parent != null) {
             try {
                 parent.removeView(root)
@@ -287,16 +508,16 @@ class EmojiOverlay(private val roomManager: RoomManager) {
 
     private fun resetHideTimer() {
         hidePickerRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = Runnable { hidePicker(restoreFocus = isTvDevice) }
+        val r = Runnable { hidePicker(restoreFocus = false) }
         hidePickerRunnable = r
         mainHandler.postDelayed(r, PICKER_TIMEOUT_MS)
     }
 
-    private fun showPicker() {
+    fun showPicker() {
         val bar = pickerBar ?: return
         overlayRoot?.bringToFront()
         bar.visibility = View.VISIBLE
-        bar.getChildAt(0)?.requestFocus()
+        bar.post { bar.getChildAt(0)?.requestFocus() }
         resetHideTimer()
     }
 
@@ -331,6 +552,18 @@ class EmojiOverlay(private val roomManager: RoomManager) {
 
     companion object {
         private const val PICKER_TIMEOUT_MS = 12_000L
+        private const val LONG_PRESS_UP_MS = 380L
         private val QUICK_EMOJIS = listOf("😂", "❤️", "🔥", "💀", "😱", "😭", "🤬", "🤯")
+        private val BOTTOM_BAR_RIGHT_CANDIDATES = listOf(
+            "player_skip_episode",
+            "player_skip_op",
+            "player_compressor_btt",
+            "player_tracks_btt",
+            "player_sources_btt",
+            "player_subtitle_offset_btt",
+            "player_speed_btt",
+            "player_resize_btt",
+            "player_lock"
+        )
     }
 }

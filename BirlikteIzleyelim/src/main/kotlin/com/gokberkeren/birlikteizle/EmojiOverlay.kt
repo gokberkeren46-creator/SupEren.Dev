@@ -1,4 +1,4 @@
-package com.gokberkeren.birlikteizle
+﻿package com.gokberkeren.birlikteizle
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -31,12 +31,12 @@ import kotlin.random.Random
 
 /**
  * Lightweight programmatic overlay attached to the active player screen:
- * - Bottom-right `😊` trigger + horizontal emoji picker bar above seekbar on both TV & Tablet/Phone.
+ * - Bottom-right `ğŸ˜Š` trigger + horizontal emoji picker bar above seekbar on both TV & Tablet/Phone.
  * - On Android TV:
- *   1) Long-pressing DPAD_UP (`▲` basılı tutma >= 380ms) opens the emoji strip immediately
+ *   1) Long-pressing DPAD_UP (`â–²` basÄ±lÄ± tutma >= 380ms) opens the emoji strip immediately
  *      even while CloudStream's player control bar is hidden (zero auto-hide race!).
  *   2) When CloudStream's bottom control bar IS open, dynamically bridges `nextFocusRightId`
- *      from the rightmost visible control button (and `player_ffwd`) to `😊`, and Left back.
+ *      from the rightmost visible control button (and `player_ffwd`) to `ğŸ˜Š`, and Left back.
  * - Picker auto-hide timer is 12 seconds and resets on every D-pad move / focus change.
  */
 class EmojiOverlay(private val roomManager: RoomManager) {
@@ -157,7 +157,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             bar.addView(btn)
         }
 
-        // Bottom-right controls row `[ picker bar ] [ 😊 trigger ]` above seekbar on BOTH TV and Tablet/Phone
+        // Bottom-right controls row `[ picker bar ] [ ğŸ˜Š trigger ]` above seekbar on BOTH TV and Tablet/Phone
         val controlsRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -174,7 +174,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         val triggerSize = if (isTvDevice) dp(48) else dp(42)
         val trigger = TextView(ctx).apply {
             id = View.generateViewId()
-            text = "😊"
+            text = "ğŸ˜Š"
             textSize = if (isTvDevice) 21f else 19f
             gravity = Gravity.CENTER
             alpha = 0.78f
@@ -274,7 +274,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         // When picker is already open, let the emoji buttons handle keys directly
         if (pickerBar?.visibility == View.VISIBLE) {
             if (upLongPressConsumed) {
-                if (event.action == KeyEvent.ACTION_UP || event.action == KeyEvent.ACTION_CANCEL) {
+                if (event.action == KeyEvent.ACTION_UP) {
                     upLongPressConsumed = false
                 }
                 return true
@@ -309,7 +309,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
                     }
                 }
             }
-            KeyEvent.ACTION_UP, KeyEvent.ACTION_CANCEL -> {
+            KeyEvent.ACTION_UP -> {
                 upHoldRunnable?.let { mainHandler.removeCallbacks(it) }
                 upHoldRunnable = null
                 if (upLongPressConsumed) {
@@ -361,7 +361,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             trigger.nextFocusDownId = rightmostBottomBtn.id
         }
 
-        // Also bridge center Fast-Forward button (`player_ffwd`) -> Right jumps to 😊 instead of wrapping to Rewind
+        // Also bridge center Fast-Forward button (`player_ffwd`) -> Right jumps to ğŸ˜Š instead of wrapping to Rewind
         val ffwdId = ctx.resources.getIdentifier("player_ffwd", "id", pkg)
         if (ffwdId != 0) {
             val ffwd = parent.findViewById<View>(ffwdId)
@@ -548,7 +548,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     companion object {
         private const val PICKER_TIMEOUT_MS = 12_000L
         private const val LONG_PRESS_UP_MS = 380L
-        private val QUICK_EMOJIS = listOf("😂", "❤️", "🔥", "💀", "😱", "😭", "🤬", "🤯")
+        private val QUICK_EMOJIS = listOf("ğŸ˜‚", "â¤ï¸", "ğŸ”¥", "ğŸ’€", "ğŸ˜±", "ğŸ˜­", "ğŸ¤¬", "ğŸ¤¯")
         private val BOTTOM_BAR_RIGHT_CANDIDATES = listOf(
             "player_skip_episode",
             "player_skip_op",

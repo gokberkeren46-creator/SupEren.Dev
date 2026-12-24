@@ -59,6 +59,10 @@ class HesapPrefs(context: Context) {
         get() = sp.getBoolean(KEY_INCLUDE_SETTINGS, true)
         set(value) = sp.edit().putBoolean(KEY_INCLUDE_SETTINGS, value).apply()
 
+    var includeCloudStreamSettings: Boolean
+        get() = sp.getBoolean(KEY_INCLUDE_CS_SETTINGS, true)
+        set(value) = sp.edit().putBoolean(KEY_INCLUDE_CS_SETTINGS, value).apply()
+
     // Default OFF on fresh/reset devices so a blank device never overwrites cloud backup!
     var autoBackupOnStart: Boolean
         get() = sp.getBoolean(KEY_AUTO_BACKUP, false)
@@ -119,6 +123,7 @@ class HesapPrefs(context: Context) {
         private const val KEY_PIN = "profile_pin"
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_INCLUDE_SETTINGS = "include_settings"
+        private const val KEY_INCLUDE_CS_SETTINGS = "include_cs_settings"
         private const val KEY_AUTO_BACKUP = "auto_backup_on_start"
         private const val KEY_LAST_AUTO_STATUS = "last_auto_backup_status"
         private const val KEY_LAST_HASH_PREFIX = "last_backup_hash_"

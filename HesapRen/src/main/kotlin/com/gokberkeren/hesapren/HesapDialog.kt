@@ -144,6 +144,27 @@ object HesapDialog {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(10) })
 
+        // CloudStream general settings + library + accounts toggle
+        var includeCsSettings = prefs.includeCloudStreamSettings
+        val btnCsSettingsToggle = makeChip(activity, "", includeCsSettings, d) {}
+        fun refreshCsSettingsToggle() {
+            btnCsSettingsToggle.text = if (includeCsSettings) {
+                "CloudStream Ayarları, Kitaplık & Hesaplar: Dahil ✓"
+            } else {
+                "CloudStream Ayarları, Kitaplık & Hesaplar: Hariç"
+            }
+            btnCsSettingsToggle.background = chipBg(includeCsSettings, d)
+        }
+        btnCsSettingsToggle.setOnClickListener {
+            includeCsSettings = !includeCsSettings
+            prefs.includeCloudStreamSettings = includeCsSettings
+            refreshCsSettingsToggle()
+        }
+        refreshCsSettingsToggle()
+        card.addView(btnCsSettingsToggle, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
         // Settings backup toggle
         var includeSettings = prefs.includeSupErenSettings
         val btnSettingsToggle = makeChip(activity, "", includeSettings, d) {}
@@ -245,7 +266,10 @@ object HesapDialog {
                 val isSel = item.deviceKey == selectedDevice?.deviceKey
                 val isMine = item.deviceKey == prefs.currentDeviceKey()
                 val mineTag = if (isMine) " (Bu Cihaz)" else ""
-                val settingsTag = if (item.hasSettings) " • Ayarlar" else ""
+                val settingsTag = buildString {
+                    if (item.hasCloudStreamSettings) append(" • CS Ayar")
+                    if (item.hasSettings) append(" • SupEren")
+                }
                 val timeTag = if (item.updatedAtText.isNotBlank()) " • ${item.updatedAtText}" else ""
                 val prefix = if (isSel) "● " else "○ "
 
@@ -277,6 +301,7 @@ object HesapDialog {
             prefs.serverInput = etServer.text?.toString().orEmpty()
             prefs.profilePin = etPin.text?.toString().orEmpty()
             prefs.includeSupErenSettings = includeSettings
+            prefs.includeCloudStreamSettings = includeCsSettings
             prefs.autoBackupOnStart = autoBackup
         }
 
@@ -385,7 +410,11 @@ object HesapDialog {
                 } else {
                     tvStatus.setTextColor(Color.parseColor("#34D399"))
                     val failTxt = if (report.pluginsFailed > 0) " (${report.pluginsFailed} hata)" else ""
-                    val setTxt = if (report.settingsRestored) " • Ayarlar yüklendi" else ""
+                    val setTxt = buildString {
+                        if (report.cloudStreamRestored) append(" • CS ayar/kitaplık")
+                        if (report.settingsRestored) append(" • SupEren ayarları")
+                        if (isNotEmpty()) append(" yüklendi")
+                    }
                     tvStatus.text = "✅ Tamamlandı: ${report.reposAdded} yeni depo, ${report.pluginsInstalled} eklenti kuruldu, " +
                         "${report.pluginsSkippedExisting} zaten güncel$failTxt$setTxt. Tam etki için CloudStream'i yeniden başlatın."
                 }

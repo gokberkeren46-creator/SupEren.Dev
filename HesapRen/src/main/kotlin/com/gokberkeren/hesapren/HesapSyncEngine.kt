@@ -26,6 +26,7 @@ data class CloudDeviceSummary(
     val repoCount: Int = 0,
     val pluginCount: Int = 0,
     val hasSettings: Boolean = false,
+    val hasCloudStreamSettings: Boolean = false,
     val updatedAtMs: Long = 0L,
     val updatedAtText: String = "",
     val contentHash: String = ""
@@ -45,13 +46,16 @@ data class RestoreReport(
     val pluginsSkippedExisting: Int,
     val pluginsFailed: Int,
     val settingsRestored: Boolean,
-    val error: String? = null
+    val error: String? = null,
+    val cloudStreamRestored: Boolean = false
 )
 
 private data class LocalSnapshot(
     val reposArr: JSONArray,
     val pluginsArr: JSONArray,
     val settingsObj: JSONObject?,
+    val csSettingsArr: JSONArray?,
+    val csDataStoreArr: JSONArray?,
     val contentHash: String
 )
 
@@ -94,6 +98,9 @@ class HesapSyncEngine(
                     val plugins = obj.optJSONArray("plugins")?.length() ?: 0
                     val settingsObj = obj.optJSONObject("supErenSettings")
                     val hasSettings = settingsObj != null && settingsObj.length() > 0
+                    val csSet = obj.optJSONArray("cloudStreamSettings")
+                    val csDs = obj.optJSONArray("cloudStreamDataStore")
+                    val hasCsSettings = (csSet != null && csSet.length() > 0) || (csDs != null && csDs.length() > 0)
                     val ts = obj.optLong("updatedAtMs", 0L)
                     val dateStr = if (ts > 0L) fmt.format(Date(ts)) else ""
                     val hash = obj.optString("contentHash", "")
@@ -104,6 +111,7 @@ class HesapSyncEngine(
                             repoCount = repos,
                             pluginCount = plugins,
                             hasSettings = hasSettings,
+                            hasCloudStreamSettings = hasCsSettings,
                             updatedAtMs = ts,
                             updatedAtText = dateStr,
                             contentHash = hash
@@ -279,8 +287,8 @@ class HesapSyncEngine(
             val fastHash = buildLocalSnapshot(fetchRepoCatalog = false).contentHash
             val fullSnapshot = buildLocalSnapshot(fetchRepoCatalog = true)
 
-            if (prefs.includeSupErenSettings) {
-                onProgress("⚙️ SupEren eklenti ayarları paketleniyor...")
+            if (prefs.includeSupErenSettings || prefs.includeCloudStreamSettings) {
+                onProgress("⚙️ CloudStream & SupEren ayarları paketleniyor...")
             }
 
             val nowMs = System.currentTimeMillis()
@@ -308,6 +316,7 @@ class HesapSyncEngine(
                     repoCount = fullSnapshot.reposArr.length(),
                     pluginCount = fullSnapshot.pluginsArr.length(),
                     hasSettings = prefs.includeSupErenSettings,
+                    hasCloudStreamSettings = prefs.includeCloudStreamSettings,
                     updatedAtMs = nowMs,
                     updatedAtText = dateStr,
                     contentHash = fastHash
@@ -447,6 +456,23 @@ class HesapSyncEngine(
                 propagateCredentialsToSupErenPlugins()
             }
 
+            // 4) Restore CloudStream settings, library & linked accounts (watch history & device-breaking keys excluded)
+            var cloudStreamRestored = false
+            if (prefs.includeCloudStreamSettings) {
+                val csSetArr = root.optJSONArray("cloudStreamSettings")
+                val csDsArr = root.optJSONArray("cloudStreamDataStore")
+                if ((csSetArr != null && csSetArr.length() > 0) || (csDsArr != null && csDsArr.length() > 0)) {
+                    onProgress("⚙️ CloudStream ayarları, kitaplık ve hesaplar geri yükleniyor...")
+                    if (csSetArr != null && csSetArr.length() > 0) {
+                        importPrefArray(csDefaultPrefsName(), csSetArr)
+                    }
+                    if (csDsArr != null && csDsArr.length() > 0) {
+                        importPrefArray(CS_DATASTORE_PREFS, csDsArr)
+                    }
+                    cloudStreamRestored = true
+                }
+            }
+
             val cloudHash = root.optString("contentHash", "")
             if (cloudHash.isNotEmpty() && safeKey == prefs.currentDeviceKey()) {
                 prefs.setLastBackupHash(safeKey, cloudHash)
@@ -457,7 +483,8 @@ class HesapSyncEngine(
                 pluginsInstalled = installed,
                 pluginsSkippedExisting = skipped,
                 pluginsFailed = failed,
-                settingsRestored = settingsRestored
+                settingsRestored = settingsRestored,
+                cloudStreamRestored = cloudStreamRestored
             )
         } catch (t: Throwable) {
             RestoreReport(0, 0, 0, 0, false, "Geri yükleme hatası: ${t.message ?: "bilinmeyen hata"}")
@@ -525,10 +552,19 @@ class HesapSyncEngine(
             fpBuilder.append("off")
         }
 
+        val csSettingsArr = if (prefs.includeCloudStreamSettings) exportPrefArray(csDefaultPrefsName()) else null
+        val csDataStoreArr = if (prefs.includeCloudStreamSettings) exportPrefArray(CS_DATASTORE_PREFS) else null
+        fpBuilder.append("|cs:")
+        if (csSettingsArr != null) appendPrefArrayFingerprint(csSettingsArr, fpBuilder) else fpBuilder.append("off")
+        fpBuilder.append("|ds:")
+        if (csDataStoreArr != null) appendPrefArrayFingerprint(csDataStoreArr, fpBuilder) else fpBuilder.append("off")
+
         return LocalSnapshot(
             reposArr = reposArr,
             pluginsArr = pluginsArr,
             settingsObj = settingsObj,
+            csSettingsArr = csSettingsArr,
+            csDataStoreArr = csDataStoreArr,
             contentHash = sha256Hex(fpBuilder.toString())
         )
     }
@@ -540,7 +576,7 @@ class HesapSyncEngine(
         nowMs: Long
     ): JSONObject {
         val root = JSONObject()
-        root.put("schema", "hesapren_v3")
+        root.put("schema", "hesapren_v4")
         root.put("deviceKey", deviceKey)
         root.put("displayName", displayName)
         root.put("updatedAtMs", nowMs)
@@ -549,7 +585,84 @@ class HesapSyncEngine(
         if (snap.settingsObj != null) {
             root.put("supErenSettings", snap.settingsObj)
         }
+        if (snap.csSettingsArr != null && snap.csSettingsArr.length() > 0) {
+            root.put("cloudStreamSettings", snap.csSettingsArr)
+        }
+        if (snap.csDataStoreArr != null && snap.csDataStoreArr.length() > 0) {
+            root.put("cloudStreamDataStore", snap.csDataStoreArr)
+        }
         return root
+    }
+
+    private fun csDefaultPrefsName(): String = "${appContext.packageName}_preferences"
+
+    private fun isExcludedCsKey(key: String): Boolean {
+        val lower = key.lowercase(Locale.ROOT)
+        return EXCLUDED_CS_KEY_PARTS.any { lower.contains(it) }
+    }
+
+    private fun exportPrefArray(prefName: String): JSONArray {
+        val sp = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+        val entries = sp.all
+        val sortedKeys = entries.keys.sorted()
+        val arr = JSONArray()
+        for (k in sortedKeys) {
+            if (isExcludedCsKey(k)) continue
+            val v = entries[k] ?: continue
+            val item = JSONObject()
+            item.put("k", k)
+            when (v) {
+                is Boolean -> { item.put("t", "b"); item.put("v", v) }
+                is Int -> { item.put("t", "i"); item.put("v", v) }
+                is Long -> { item.put("t", "l"); item.put("v", v) }
+                is Float -> { item.put("t", "f"); item.put("v", v.toDouble()) }
+                is String -> { item.put("t", "s"); item.put("v", v) }
+                is Set<*> -> {
+                    val strList = v.filterIsInstance<String>().sorted()
+                    val setArr = JSONArray()
+                    for (s in strList) setArr.put(s)
+                    item.put("t", "ss")
+                    item.put("v", setArr)
+                }
+                else -> continue
+            }
+            arr.put(item)
+        }
+        return arr
+    }
+
+    private fun importPrefArray(prefName: String, arr: JSONArray) {
+        val editor = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val k = item.optString("k", "")
+            if (k.isBlank() || isExcludedCsKey(k)) continue
+            when (item.optString("t")) {
+                "b" -> editor.putBoolean(k, item.optBoolean("v"))
+                "i" -> editor.putInt(k, item.optInt("v"))
+                "l" -> editor.putLong(k, item.optLong("v"))
+                "f" -> editor.putFloat(k, item.optDouble("v").toFloat())
+                "s" -> editor.putString(k, item.optString("v"))
+                "ss" -> {
+                    val setArr = item.optJSONArray("v")
+                    val set = LinkedHashSet<String>()
+                    if (setArr != null) {
+                        for (j in 0 until setArr.length()) {
+                            set.add(setArr.optString(j))
+                        }
+                    }
+                    editor.putStringSet(k, set)
+                }
+            }
+        }
+        editor.apply()
+    }
+
+    private fun appendPrefArrayFingerprint(arr: JSONArray, sb: StringBuilder) {
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            sb.append(item.optString("k")).append('=').append(item.optString("t")).append(':').append(item.opt("v")).append(';')
+        }
     }
 
     private fun appendCanonicalSettingsFingerprint(all: JSONObject, sb: StringBuilder) {
@@ -647,6 +760,33 @@ class HesapSyncEngine(
     }
 
     companion object {
+        private const val CS_DATASTORE_PREFS = "rebuild_preference"
+
+        // Excluded from CloudStream backup:
+        // 1) Watch history / resume watching (already synced by Senkron)
+        // 2) Device-breaking settings (TV/Tablet layout, SAF download/backup URIs, biometrics, local download caches, plugin registries)
+        // Note: Linked accounts (OpenSubtitles, AniList, MAL, Simkl), Library/Bookmarks, Player/Subtitle/DNS/Language settings ARE INCLUDED!
+        private val EXCLUDED_CS_KEY_PARTS = listOf(
+            "result_resume_watching",
+            "video_pos_dur",
+            "biometric_key",
+            "app_layout",
+            "download_path",
+            "backup_path",
+            "backup_dir_path",
+            "download_episode_cache",
+            "video_download_info",
+            "download_queue",
+            "key_download_info",
+            "plugins_key",
+            "repositories_key",
+            "anilist_cached_list",
+            "mal_cached_list",
+            "kitsu_cached_list",
+            "nginx_user",
+            "last_update_check"
+        )
+
         private val SUPEREN_PREF_FILES = setOf(
             "birlikte_izle_prefs",
             "detay_plus_prefs",

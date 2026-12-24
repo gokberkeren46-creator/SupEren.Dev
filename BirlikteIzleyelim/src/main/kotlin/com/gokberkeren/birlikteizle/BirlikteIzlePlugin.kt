@@ -66,7 +66,7 @@ class BirlikteIzlePlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Birlikteİzleyelim v15 loaded (clientId=${manager.clientId})")
+        Log.i(TAG, "Birlikteİzleyelim v16 loaded (clientId=${manager.clientId})")
     }
 
     override fun beforeUnload() {

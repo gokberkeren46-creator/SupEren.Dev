@@ -2,7 +2,7 @@
   "name": "SupEren.Dev",
   "description": "SupEren.Dev - Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz.",
   "manifestVersion": 1,
-  "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon.png",
+  "iconUrl": "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/master/icon.png?v=2",
   "pluginLists": [
     "https://raw.githubusercontent.com/gokberkeren46-creator/SupEren.Dev/builds/plugins.json"
   ]

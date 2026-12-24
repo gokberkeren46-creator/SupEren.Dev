@@ -61,7 +61,10 @@ class EmojiOverlay(private val roomManager: RoomManager) {
 
     private fun checkTvMode(ctx: Context): Boolean {
         val uiMode = ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        return uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        val pm = ctx.packageManager
+        return pm.hasSystemFeature("android.software.leanback") ||
+            !pm.hasSystemFeature("android.hardware.touchscreen")
     }
 
     private fun findActivity(ctx: Context?): Activity? {
@@ -269,7 +272,14 @@ class EmojiOverlay(private val roomManager: RoomManager) {
 
     private fun handleInterceptedKeyEvent(event: KeyEvent): Boolean {
         if (!isTvDevice || !roomManager.isInRoom()) return false
-        if (event.keyCode != KeyEvent.KEYCODE_DPAD_UP) return false
+        if (event.keyCode != KeyEvent.KEYCODE_DPAD_UP) {
+            if (upHoldRunnable != null) {
+                upHoldRunnable?.let { mainHandler.removeCallbacks(it) }
+                upHoldRunnable = null
+                upLongPressConsumed = false
+            }
+            return false
+        }
 
         // When picker is already open, let the emoji buttons handle keys directly
         if (pickerBar?.visibility == View.VISIBLE) {

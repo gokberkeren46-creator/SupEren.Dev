@@ -46,13 +46,20 @@ class BirlikteIzlePlugin : Plugin() {
         // Automatically deactivate & delete legacy HizliKaynak (Kaynak Değiştir) if still installed locally so DPAD_UP long-press never clashes
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val all = PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList()
-                for (p in all) {
+                for (p in PluginManager.getPluginsOnline()) {
                     if (p.internalName.equals("HizliKaynak", ignoreCase = true) ||
                         p.filePath.contains("HizliKaynak", ignoreCase = true)
                     ) {
                         PluginManager.deletePlugin(File(p.filePath))
-                        Log.i(TAG, "Deactivated legacy HizliKaynak plugin: ${p.filePath}")
+                        Log.i(TAG, "Deactivated online HizliKaynak plugin: ${p.filePath}")
+                    }
+                }
+                for (p in PluginManager.getPluginsLocal()) {
+                    if (p.internalName.equals("HizliKaynak", ignoreCase = true) ||
+                        p.filePath.contains("HizliKaynak", ignoreCase = true)
+                    ) {
+                        PluginManager.deletePlugin(File(p.filePath))
+                        Log.i(TAG, "Deactivated local HizliKaynak plugin: ${p.filePath}")
                     }
                 }
             } catch (_: Throwable) {

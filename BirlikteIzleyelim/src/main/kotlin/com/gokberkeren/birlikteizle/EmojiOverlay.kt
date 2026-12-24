@@ -216,14 +216,13 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         if (currentCb === proxyWindowCallback) return
         uninstallWindowKeyHook()
 
-        var createdProxy: Any? = null
         val proxy = Proxy.newProxyInstance(
             Window.Callback::class.java.classLoader,
             arrayOf(Window.Callback::class.java)
-        ) { _, method, args ->
+        ) { proxyInstance, method, args ->
             if (method.declaringClass.name == "java.lang.Object") {
                 return@newProxyInstance when (method.name) {
-                    "equals" -> args?.getOrNull(0) === createdProxy
+                    "equals" -> args?.getOrNull(0) === proxyInstance
                     "hashCode" -> System.identityHashCode(currentCb)
                     "toString" -> "EmojiOverlayWindowCallback($currentCb)"
                     else -> null
@@ -242,7 +241,6 @@ class EmojiOverlay(private val roomManager: RoomManager) {
                 throw e.targetException
             }
         } as Window.Callback
-        createdProxy = proxy
 
         hookedWindowRef = WeakReference(window)
         originalWindowCallback = currentCb
@@ -382,7 +380,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     private fun restoreSavedFocusBridge(parent: ViewGroup) {
         for ((viewId, origRightId) in savedNextFocusRight) {
             try {
-                parent.findViewById<View>(viewId)?.nextFocusRightId = origRightId
+                parent.findViewById<View>(viewId)?.let { it.nextFocusRightId = origRightId }
             } catch (_: Throwable) {
             }
         }

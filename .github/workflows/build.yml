@@ -47,7 +47,15 @@ jobs:
         run: |
           cd $GITHUB_WORKSPACE/src
           chmod +x gradlew
-          ./gradlew make makePluginsJson
+          set +e
+          ./gradlew make makePluginsJson > /tmp/gradle.log 2>&1
+          STATUS=$?
+          cat /tmp/gradle.log
+          if [ $STATUS -ne 0 ]; then
+            grep -E "^e: |FAILURE:|What went wrong|^> " /tmp/gradle.log | head -n 15 | sed 's/^/::error::/'
+            exit $STATUS
+          fi
+          set -e
           cp **/build/*.cs3 $GITHUB_WORKSPACE/builds
           cp build/plugins.json $GITHUB_WORKSPACE/builds
 

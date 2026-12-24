@@ -52,11 +52,16 @@ class HesapRenPlugin : Plugin() {
         // Purge retired plugins (HizliKaynak, BitrateGoster, IntroAtla, HizTesti) if leftover on device
         pluginScope.launch {
             try {
-                val all = PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList()
-                for (p in all) {
+                for (p in PluginManager.getPluginsOnline()) {
                     if (HesapSyncEngine.isDeprecatedPlugin(p.internalName, p.filePath)) {
                         PluginManager.deletePlugin(File(p.filePath))
-                        Log.i(TAG, "Removed deprecated plugin: ${p.internalName}")
+                        Log.i(TAG, "Removed deprecated online plugin: ${p.internalName}")
+                    }
+                }
+                for (p in PluginManager.getPluginsLocal()) {
+                    if (HesapSyncEngine.isDeprecatedPlugin(p.internalName, p.filePath)) {
+                        PluginManager.deletePlugin(File(p.filePath))
+                        Log.i(TAG, "Removed deprecated local plugin: ${p.internalName}")
                     }
                 }
             } catch (_: Throwable) {}

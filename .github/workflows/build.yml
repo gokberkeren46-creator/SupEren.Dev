@@ -52,7 +52,7 @@ jobs:
           STATUS=$?
           cat /tmp/gradle.log
           if [ $STATUS -ne 0 ]; then
-            grep -E "^e: |FAILURE:|What went wrong|^> " /tmp/gradle.log | head -n 15 | sed 's/^/::error::/'
+            grep -E "^e: |FAILED|Exception|Error:" /tmp/gradle.log | tail -n 15 | sed 's/^/::error::/'
             exit $STATUS
           fi
           set -e

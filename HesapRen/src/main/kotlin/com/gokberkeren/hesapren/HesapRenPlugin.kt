@@ -50,18 +50,16 @@ class HesapRenPlugin : Plugin() {
         // Run once per CloudStream app launch if enabled & configured
         if (prefs.autoBackupOnStart && prefs.isConfigured() && ranThisSession.compareAndSet(false, true)) {
             autoJob = pluginScope.launch {
-                // Wait for CloudStream to finish loading all plugins before reading plugin list
                 delay(10_000L)
                 if (!prefs.autoBackupOnStart || !prefs.isConfigured()) return@launch
-                val slot = prefs.profileSlot
-                val outcome = engine.autoBackupIfNeeded(slot)
-                Log.i(TAG, "Auto-backup (${slot.label}): uploaded=${outcome.uploaded}, reason=${outcome.reason}")
+                val outcome = engine.autoBackupIfNeeded()
+                Log.i(TAG, "Auto-backup (${outcome.deviceName}): uploaded=${outcome.uploaded}, reason=${outcome.reason}")
                 if (outcome.uploaded) {
                     Handler(Looper.getMainLooper()).post {
                         try {
                             Toast.makeText(
                                 appContext,
-                                "☁️ Hesap.Ren (${slot.label}) yedeği güncellendi (${outcome.repoCount} depo, ${outcome.pluginCount} eklenti)",
+                                "☁️ Hesap.Ren (${outcome.deviceName}) yedeği güncellendi (${outcome.repoCount} depo, ${outcome.pluginCount} eklenti)",
                                 Toast.LENGTH_SHORT
                             ).show()
                         } catch (_: Throwable) {}
@@ -70,7 +68,7 @@ class HesapRenPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Hesap.Ren v2 loaded (autoBackup=${prefs.autoBackupOnStart})")
+        Log.i(TAG, "Hesap.Ren v3 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
     }
 
     override fun beforeUnload() {

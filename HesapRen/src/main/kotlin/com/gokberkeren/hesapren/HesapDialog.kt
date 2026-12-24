@@ -74,19 +74,22 @@ object HesapDialog {
         headerRow.addView(makeChip(activity, "✕", false, d) { dialog.dismiss() })
         card.addView(headerRow)
 
-        // Profile slot selector (Ortak / TV / Tablet)
-        card.addView(makeLabel(activity, "Yedek Profili", d))
-        val slotRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // Custom device name input (for backing up THIS device)
+        card.addView(makeLabel(activity, "Bu Cihazın Adı (Yedekleme Adı)", d))
+        val etDeviceName = makeInput(
+            activity,
+            prefs.deviceName,
+            "Örn: Ana Tablet, Salon TV, Mutfak Tablet",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS,
+            d
+        ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(5) }
         }
-        var selectedSlot = prefs.profileSlot
-        val slotViews = ArrayList<Pair<ProfileSlot, TextView>>()
+        card.addView(etDeviceName)
 
         // Account inputs: Short Code / Server + 6-digit PIN
-        card.addView(slotRow)
         card.addView(makeLabel(activity, "Sunucu / Kısa Kod ve 6 Haneli PIN", d))
         val credRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -162,12 +165,11 @@ object HesapDialog {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
 
-        // Cloud profile info card
-        val tvCloudInfo = TextView(activity).apply {
-            text = "Bulut durumu kontrol ediliyor..."
-            textSize = 12.2f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+        // Cloud devices list section
+        card.addView(makeLabel(activity, "Buluttaki Kayıtlı Cihazlar (Kurulum İçin Seç)", d))
+        val cloudListBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = 10f * d
                 setColor(Color.parseColor("#1E293B"))
@@ -175,9 +177,16 @@ object HesapDialog {
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(6) }
         }
-        card.addView(tvCloudInfo)
+        card.addView(cloudListBox)
+
+        val tvAutoNote = TextView(activity).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(6), 0, 0)
+        }
+        card.addView(tvAutoNote)
 
         // Live progress / status message
         val tvStatus = TextView(activity).apply {
@@ -185,70 +194,134 @@ object HesapDialog {
             textSize = 12.2f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(Color.parseColor("#C084FC"))
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
         card.addView(tvStatus)
 
+        var cloudDevices: List<CloudDeviceSummary> = emptyList()
+        var selectedDevice: CloudDeviceSummary? = null
+        var deleteConfirmKey: String? = null
+        var busy = false
+
+        lateinit var btnDelete: TextView
+        lateinit var btnRestore: TextView
+
+        fun resetDeleteConfirm() {
+            deleteConfirmKey = null
+            btnDelete.text = "🗑️ Seçili Yedeği Sil"
+            btnDelete.background = chipBg(false, d)
+            btnDelete.setTextColor(Color.parseColor("#CBD5E1"))
+        }
+
+        fun updateSelectionButtons() {
+            val sel = selectedDevice
+            btnRestore.text = if (sel != null) "⬇️ '${sel.displayName}' Kur" else "⬇️ Seçili Yedekten Kur"
+            if (deleteConfirmKey != sel?.deviceKey) {
+                resetDeleteConfirm()
+            }
+        }
+
+        fun renderCloudList() {
+            cloudListBox.removeAllViews()
+            if (cloudDevices.isEmpty()) {
+                cloudListBox.addView(TextView(activity).apply {
+                    text = "📭 Henüz bulutta kayıtlı cihaz yok. Yukarıdan bu cihaza isim verip 'Bu Cihazı Yedekle' butonuna basabilirsiniz."
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                })
+                selectedDevice = null
+                updateSelectionButtons()
+                return
+            }
+
+            if (selectedDevice == null || cloudDevices.none { it.deviceKey == selectedDevice?.deviceKey }) {
+                val myKey = prefs.currentDeviceKey()
+                selectedDevice = cloudDevices.firstOrNull { it.deviceKey == myKey } ?: cloudDevices.first()
+            }
+
+            for ((idx, item) in cloudDevices.withIndex()) {
+                val isSel = item.deviceKey == selectedDevice?.deviceKey
+                val isMine = item.deviceKey == prefs.currentDeviceKey()
+                val mineTag = if (isMine) " (Bu Cihaz)" else ""
+                val settingsTag = if (item.hasSettings) " • Ayarlar" else ""
+                val timeTag = if (item.updatedAtText.isNotBlank()) " • ${item.updatedAtText}" else ""
+                val prefix = if (isSel) "● " else "○ "
+
+                val rowView = TextView(activity).apply {
+                    text = "$prefix${item.displayName}$mineTag\n   ${item.repoCount} depo • ${item.pluginCount} eklenti$settingsTag$timeTag"
+                    textSize = 12.2f
+                    setTypeface(if (isSel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT)
+                    setTextColor(if (isSel) Color.WHITE else Color.parseColor("#CBD5E1"))
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    isFocusable = true
+                    isClickable = true
+                    background = chipBg(isSel, d)
+                    setOnClickListener {
+                        selectedDevice = item
+                        resetDeleteConfirm()
+                        renderCloudList()
+                    }
+                }
+                cloudListBox.addView(rowView, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (idx > 0) topMargin = dp(6) })
+            }
+            updateSelectionButtons()
+        }
+
         fun saveInputs() {
+            val typedName = etDeviceName.text?.toString()?.trim().orEmpty()
+            prefs.deviceName = typedName.ifBlank { prefs.defaultDeviceName() }
             prefs.serverInput = etServer.text?.toString().orEmpty()
             prefs.profilePin = etPin.text?.toString().orEmpty()
-            prefs.profileSlot = selectedSlot
             prefs.includeSupErenSettings = includeSettings
             prefs.autoBackupOnStart = autoBackup
         }
 
-        fun refreshCloudSummary() {
+        fun refreshCloudList() {
             saveInputs()
+            val autoNote = prefs.lastAutoBackupStatus
+            tvAutoNote.text = if (autoNote.isNotBlank()) "Otomatik kontrol: $autoNote" else ""
             if (!prefs.isConfigured()) {
-                tvCloudInfo.text = "ℹ️ Giriş yapmak için kısa kodunuzu (veya Firebase adresinizi) ve 6 haneli PIN'inizi girin."
+                cloudListBox.removeAllViews()
+                cloudListBox.addView(TextView(activity).apply {
+                    text = "ℹ️ Giriş yapmak için kısa kodunuzu (veya Firebase adresinizi) ve 6 haneli PIN'inizi girin."
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                })
+                cloudDevices = emptyList()
+                selectedDevice = null
+                updateSelectionButtons()
                 return
             }
-            tvCloudInfo.text = "☁️ '${selectedSlot.label}' profili buluttan kontrol ediliyor..."
+            cloudListBox.removeAllViews()
+            cloudListBox.addView(TextView(activity).apply {
+                text = "☁️ Kayıtlı cihazlar buluttan yükleniyor..."
+                textSize = 12f
+                setTextColor(Color.parseColor("#94A3B8"))
+            })
             uiScope.launch {
-                val sum = engine.inspectCloudProfile(selectedSlot)
-                val autoLine = prefs.lastAutoBackupStatus.takeIf { it.isNotBlank() }
-                    ?.let { "\nOtomatik kontrol: $it" } ?: ""
-                tvCloudInfo.text = when {
-                    sum.error != null -> "⚠️ ${sum.error}$autoLine"
-                    !sum.exists -> "📭 '${selectedSlot.label}' profilinde henüz yedek yok. Önce 'Bu Cihazı Yedekle' butonuna basabilirsiniz.$autoLine"
-                    else -> {
-                        val settingsTxt = if (sum.hasSettings) " • SupEren ayarları dahil" else ""
-                        val meta = listOf(sum.deviceLabel, sum.updatedAtText).filter { it.isNotBlank() }.joinToString(" • ")
-                        "☁️ '${selectedSlot.label}' Bulut Yedeği Hazır:\n${sum.repoCount} depo • ${sum.pluginCount} eklenti$settingsTxt" +
-                            (if (meta.isNotBlank()) "\nSon yedek: $meta" else "") +
-                            autoLine
-                    }
+                val res = engine.listCloudDevices()
+                res.onSuccess { list ->
+                    cloudDevices = list
+                    renderCloudList()
+                }.onFailure { err ->
+                    cloudListBox.removeAllViews()
+                    cloudListBox.addView(TextView(activity).apply {
+                        text = "⚠️ ${err.message ?: "Bulut okunamadı"}"
+                        textSize = 12f
+                        setTextColor(Color.parseColor("#F87171"))
+                    })
                 }
             }
         }
-
-        fun refreshSlots() {
-            for ((slot, tv) in slotViews) {
-                val sel = slot == selectedSlot
-                tv.background = chipBg(sel, d)
-                tv.setTextColor(if (sel) Color.WHITE else Color.parseColor("#CBD5E1"))
-            }
-        }
-        for (slot in ProfileSlot.entries) {
-            val chip = makeChip(activity, slot.label, slot == selectedSlot, d) {
-                selectedSlot = slot
-                refreshSlots()
-                refreshCloudSummary()
-            }
-            slotViews.add(slot to chip)
-            slotRow.addView(chip, LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            ).apply { marginEnd = dp(6) })
-        }
-
-        var busy = false
 
         // Primary action buttons
         val actionsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(10) }
         }
 
         val btnBackup = makeChip(activity, "☁️ Bu Cihazı Yedekle", false, d) {
@@ -260,17 +333,20 @@ object HesapDialog {
                 return@makeChip
             }
             busy = true
+            resetDeleteConfirm()
             tvStatus.setTextColor(Color.parseColor("#38BDF8"))
             tvStatus.text = "Yedekleme başlatılıyor..."
+            val targetName = prefs.deviceName
             uiScope.launch {
-                val res = engine.backupCurrentDevice(selectedSlot) { msg ->
+                val res = engine.backupCurrentDevice(targetName) { msg ->
                     uiScope.launch { tvStatus.text = msg }
                 }
                 busy = false
                 res.onSuccess { sum ->
                     tvStatus.setTextColor(Color.parseColor("#34D399"))
-                    tvStatus.text = "✅ Yedeklendi (${selectedSlot.label}): ${sum.repoCount} depo, ${sum.pluginCount} eklenti!"
-                    refreshCloudSummary()
+                    tvStatus.text = "✅ '${sum.displayName}' yedeklendi: ${sum.repoCount} depo, ${sum.pluginCount} eklenti!"
+                    selectedDevice = sum
+                    refreshCloudList()
                 }.onFailure { err ->
                     tvStatus.setTextColor(Color.parseColor("#F87171"))
                     tvStatus.text = "❌ ${err.message ?: "Yedekleme başarısız"}"
@@ -278,7 +354,7 @@ object HesapDialog {
             }
         }
 
-        val btnRestore = makeChip(activity, "⬇️ Tüm Eklentilerimi Kur", true, d) {
+        btnRestore = makeChip(activity, "⬇️ Seçili Yedekten Kur", true, d) {
             if (busy) return@makeChip
             saveInputs()
             if (!prefs.isConfigured()) {
@@ -286,11 +362,18 @@ object HesapDialog {
                 tvStatus.text = "Lütfen kısa kod / sunucu ve 6 haneli PIN girin."
                 return@makeChip
             }
+            val target = selectedDevice
+            if (target == null) {
+                tvStatus.setTextColor(Color.parseColor("#F87171"))
+                tvStatus.text = "Lütfen buluttaki listeden bir cihaz yedeği seçin."
+                return@makeChip
+            }
             busy = true
+            resetDeleteConfirm()
             tvStatus.setTextColor(Color.parseColor("#C084FC"))
-            tvStatus.text = "Kurulum başlatılıyor..."
+            tvStatus.text = "'${target.displayName}' yedeğinden kurulum başlatılıyor..."
             uiScope.launch {
-                val report = engine.restoreToCurrentDevice(activity, selectedSlot) { msg ->
+                val report = engine.restoreFromCloudDevice(activity, target.deviceKey, target.displayName) { msg ->
                     uiScope.launch { tvStatus.text = msg }
                 }
                 busy = false
@@ -313,20 +396,72 @@ object HesapDialog {
         actionsRow.addView(btnRestore, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
         card.addView(actionsRow)
 
-        val btnCheck = makeChip(activity, "🔄 Bulutu Kontrol Et / Kaydet", false, d) {
-            if (!busy) refreshCloudSummary()
+        // Secondary row: Refresh + 2-tap confirm Delete
+        val secondaryRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
         }
-        card.addView(btnCheck, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
+
+        val btnCheck = makeChip(activity, "🔄 Listeyi Yenile / Kaydet", false, d) {
+            if (!busy) {
+                resetDeleteConfirm()
+                refreshCloudList()
+            }
+        }
+
+        btnDelete = makeChip(activity, "🗑️ Seçili Yedeği Sil", false, d) {
+            if (busy) return@makeChip
+            val target = selectedDevice
+            if (target == null) {
+                tvStatus.setTextColor(Color.parseColor("#F87171"))
+                tvStatus.text = "Silmek için önce listeden bir cihaz yedeği seçin."
+                return@makeChip
+            }
+            if (deleteConfirmKey != target.deviceKey) {
+                deleteConfirmKey = target.deviceKey
+                btnDelete.text = "⚠️ Emin misin? Tekrar Bas"
+                btnDelete.background = dangerChipBg(d)
+                btnDelete.setTextColor(Color.WHITE)
+                tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                tvStatus.text = "'${target.displayName}' bulut yedeğini kalıcı silmek için tekrar basın."
+                return@makeChip
+            }
+            busy = true
+            resetDeleteConfirm()
+            tvStatus.setTextColor(Color.parseColor("#F87171"))
+            tvStatus.text = "'${target.displayName}' buluttan siliniyor..."
+            uiScope.launch {
+                val res = engine.deleteCloudDevice(target.deviceKey)
+                busy = false
+                res.onSuccess {
+                    tvStatus.setTextColor(Color.parseColor("#34D399"))
+                    tvStatus.text = "🗑️ '${target.displayName}' yedeği buluttan silindi."
+                    selectedDevice = null
+                    refreshCloudList()
+                }.onFailure { err ->
+                    tvStatus.setTextColor(Color.parseColor("#F87171"))
+                    tvStatus.text = "❌ ${err.message ?: "Silme başarısız"}"
+                }
+            }
+        }
+
+        secondaryRow.addView(btnCheck, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+            marginEnd = dp(8)
+        })
+        secondaryRow.addView(btnDelete, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(secondaryRow)
 
         dialog.setContentView(ScrollView(activity).apply { addView(card) })
         val screenW = activity.resources.displayMetrics.widthPixels
-        dialog.window?.setLayout((screenW * 0.92f).toInt().coerceAtMost(dp(560)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.window?.setLayout((screenW * 0.92f).toInt().coerceMost(dp(580)), ViewGroup.LayoutParams.WRAP_CONTENT)
         dialog.show()
 
-        refreshCloudSummary()
+        refreshCloudList()
     }
+
+    private fun Int.coerceMost(max: Int): Int = if (this > max) max else this
 
     private fun makeLabel(activity: Activity, text: String, d: Float): TextView {
         fun dp(v: Int) = (v * d).toInt()
@@ -396,6 +531,25 @@ object HesapDialog {
         val focused = GradientDrawable().apply {
             cornerRadius = r
             setColor(if (selected) Color.parseColor("#6D28D9") else Color.parseColor("#334155"))
+            setStroke((2f * d).toInt(), Color.WHITE)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(android.R.attr.state_pressed), focused)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    private fun dangerChipBg(d: Float): StateListDrawable {
+        val r = 10f * d
+        val normal = GradientDrawable().apply {
+            cornerRadius = r
+            setColor(Color.parseColor("#B91C1C"))
+            setStroke((1f * d).toInt(), Color.parseColor("#FCA5A5"))
+        }
+        val focused = GradientDrawable().apply {
+            cornerRadius = r
+            setColor(Color.parseColor("#991B1B"))
             setStroke((2f * d).toInt(), Color.WHITE)
         }
         return StateListDrawable().apply {

@@ -20,20 +20,21 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-data class CloudProfileSummary(
-    val exists: Boolean,
+data class CloudDeviceSummary(
+    val deviceKey: String,
+    val displayName: String,
     val repoCount: Int = 0,
     val pluginCount: Int = 0,
     val hasSettings: Boolean = false,
+    val updatedAtMs: Long = 0L,
     val updatedAtText: String = "",
-    val deviceLabel: String = "",
-    val contentHash: String = "",
-    val error: String? = null
+    val contentHash: String = ""
 )
 
 data class AutoBackupOutcome(
     val uploaded: Boolean,
     val reason: String,
+    val deviceName: String = "",
     val repoCount: Int = 0,
     val pluginCount: Int = 0
 )
@@ -68,143 +69,213 @@ class HesapSyncEngine(
         .followRedirects(true)
         .build()
 
-    suspend fun inspectCloudProfile(slot: ProfileSlot = prefs.profileSlot): CloudProfileSummary =
+    suspend fun listCloudDevices(): Result<List<CloudDeviceSummary>> = withContext(Dispatchers.IO) {
+        val url = prefs.resolveDevicesRootUrl()
+            ?: return@withContext Result.failure(IllegalStateException("Sunucu/Kısa Kod ve 6 haneli PIN gerekli"))
+        try {
+            http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Bulut hatası (HTTP ${resp.code})"))
+                }
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (body.isBlank() || body == "null") {
+                    return@withContext Result.success(emptyList())
+                }
+                val root = JSONObject(body)
+                val out = ArrayList<CloudDeviceSummary>()
+                val keys = root.keys()
+                val fmt = SimpleDateFormat("d MMM HH:mm", Locale("tr", "TR"))
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val obj = root.optJSONObject(key) ?: continue
+                    val displayName = obj.optString("displayName", "")
+                        .ifBlank { obj.optString("deviceLabel", key) }
+                    val repos = obj.optJSONArray("repos")?.length() ?: 0
+                    val plugins = obj.optJSONArray("plugins")?.length() ?: 0
+                    val settingsObj = obj.optJSONObject("supErenSettings")
+                    val hasSettings = settingsObj != null && settingsObj.length() > 0
+                    val ts = obj.optLong("updatedAtMs", 0L)
+                    val dateStr = if (ts > 0L) fmt.format(Date(ts)) else ""
+                    val hash = obj.optString("contentHash", "")
+                    out.add(
+                        CloudDeviceSummary(
+                            deviceKey = key,
+                            displayName = displayName,
+                            repoCount = repos,
+                            pluginCount = plugins,
+                            hasSettings = hasSettings,
+                            updatedAtMs = ts,
+                            updatedAtText = dateStr,
+                            contentHash = hash
+                        )
+                    )
+                }
+                out.sortByDescending { it.updatedAtMs }
+                Result.success(out)
+            }
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException("Bağlantı hatası: ${t.message ?: "çevrimdışı"}"))
+        }
+    }
+
+    suspend fun deleteCloudDevice(deviceKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val safeKey = HesapPrefs.normalizeDeviceKey(deviceKey)
+        val url = prefs.resolveDeviceUrl(safeKey)
+            ?: return@withContext Result.failure(IllegalStateException("Sunucu/Kısa Kod ve 6 haneli PIN gerekli"))
+        try {
+            http.newCall(Request.Builder().url(url).delete().build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Silinemedi (HTTP ${resp.code})"))
+                }
+            }
+            prefs.clearLastBackupHash(safeKey)
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException("Silme hatası: ${t.message ?: "çevrimdışı"}"))
+        }
+    }
+
+    private suspend fun inspectCloudDevice(deviceKey: String): Result<CloudDeviceSummary?> =
         withContext(Dispatchers.IO) {
-            val url = prefs.resolveProfileUrl(slot)
-                ?: return@withContext CloudProfileSummary(false, error = "Sunucu/Kısa Kod ve 6 haneli PIN gerekli")
+            val url = prefs.resolveDeviceUrl(deviceKey)
+                ?: return@withContext Result.failure(IllegalStateException("Hesap yapılandırılmamış"))
             try {
                 http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        return@withContext CloudProfileSummary(false, error = "Bulut hatası (HTTP ${resp.code})")
+                        return@withContext Result.failure(IllegalStateException("HTTP ${resp.code}"))
                     }
                     val body = resp.body?.string()?.trim().orEmpty()
                     if (body.isBlank() || body == "null") {
-                        return@withContext CloudProfileSummary(exists = false)
+                        return@withContext Result.success(null)
                     }
-                    val root = JSONObject(body)
-                    val repos = root.optJSONArray("repos")?.length() ?: 0
-                    val plugins = root.optJSONArray("plugins")?.length() ?: 0
-                    val settingsObj = root.optJSONObject("supErenSettings")
+                    val obj = JSONObject(body)
+                    val displayName = obj.optString("displayName", deviceKey)
+                    val repos = obj.optJSONArray("repos")?.length() ?: 0
+                    val plugins = obj.optJSONArray("plugins")?.length() ?: 0
+                    val settingsObj = obj.optJSONObject("supErenSettings")
                     val hasSettings = settingsObj != null && settingsObj.length() > 0
-                    val ts = root.optLong("updatedAtMs", 0L)
+                    val ts = obj.optLong("updatedAtMs", 0L)
                     val dateStr = if (ts > 0L) {
                         SimpleDateFormat("d MMM HH:mm", Locale("tr", "TR")).format(Date(ts))
                     } else ""
-                    val dev = root.optString("deviceLabel", "")
-                    val hash = root.optString("contentHash", "")
-                    CloudProfileSummary(
-                        exists = true,
-                        repoCount = repos,
-                        pluginCount = plugins,
-                        hasSettings = hasSettings,
-                        updatedAtText = dateStr,
-                        deviceLabel = dev,
-                        contentHash = hash
+                    Result.success(
+                        CloudDeviceSummary(
+                            deviceKey = deviceKey,
+                            displayName = displayName,
+                            repoCount = repos,
+                            pluginCount = plugins,
+                            hasSettings = hasSettings,
+                            updatedAtMs = ts,
+                            updatedAtText = dateStr,
+                            contentHash = obj.optString("contentHash", "")
+                        )
                     )
                 }
             } catch (t: Throwable) {
-                CloudProfileSummary(false, error = "Bağlantı hatası: ${t.message ?: "çevrimdışı"}")
+                Result.failure(t)
             }
         }
 
     /**
-     * Startup auto-backup:
+     * Startup auto-backup under THIS device's own custom name:
      * 1. Runs only if configured & autoBackupOnStart is enabled.
      * 2. Computes deterministic SHA-256 fingerprint of repos + plugins (+ SupEren settings).
      * 3. If unchanged from last backup -> skips immediately (zero Firebase writes, no stacking).
      * 4. Safety guard: if device has <= 2 plugins OR fewer than half of cloud's plugin count -> skips so a fresh/reset device never overwrites a full cloud backup.
-     * 5. Otherwise overwrites the single Firebase slot via PUT (never duplicates records).
+     * 5. Otherwise overwrites this device's single node via PUT (never duplicates records).
      */
-    suspend fun autoBackupIfNeeded(slot: ProfileSlot = prefs.profileSlot): AutoBackupOutcome =
-        withContext(Dispatchers.IO) {
-            val url = prefs.resolveProfileUrl(slot)
-                ?: return@withContext AutoBackupOutcome(false, "Hesap yapılandırılmamış")
+    suspend fun autoBackupIfNeeded(): AutoBackupOutcome = withContext(Dispatchers.IO) {
+        val displayName = prefs.deviceName
+        val deviceKey = HesapPrefs.normalizeDeviceKey(displayName)
+        val url = prefs.resolveDeviceUrl(deviceKey)
+            ?: return@withContext AutoBackupOutcome(false, "Hesap yapılandırılmamış", displayName)
 
-            val timeTag = SimpleDateFormat("HH:mm", Locale("tr", "TR")).format(Date())
-            try {
-                val snapshot = buildLocalSnapshot(fetchRepoCatalog = false)
-                val localPlugins = snapshot.pluginsArr.length()
-                val localRepos = snapshot.reposArr.length()
+        val timeTag = SimpleDateFormat("HH:mm", Locale("tr", "TR")).format(Date())
+        try {
+            val snapshot = buildLocalSnapshot(fetchRepoCatalog = false)
+            val localPlugins = snapshot.pluginsArr.length()
+            val localRepos = snapshot.reposArr.length()
 
-                // Safety guard 1: empty / freshly reset device (e.g. only Hesap.Ren installed)
-                if (localPlugins <= 2) {
-                    val msg = "Koruma kilidi ($timeTag): Cihazda $localPlugins eklenti var, bulut ezilmedi"
-                    prefs.lastAutoBackupStatus = msg
-                    return@withContext AutoBackupOutcome(false, msg, localRepos, localPlugins)
-                }
-
-                // Fast local diff check (no network needed if nothing changed since last backup)
-                val lastLocalHash = prefs.getLastBackupHash(slot)
-                if (lastLocalHash.isNotEmpty() && lastLocalHash == snapshot.contentHash) {
-                    val msg = "Değişiklik yok ($timeTag) • Güncel"
-                    prefs.lastAutoBackupStatus = msg
-                    return@withContext AutoBackupOutcome(false, msg, localRepos, localPlugins)
-                }
-
-                // Check cloud state before writing (empty-device guard + cloud hash dedupe)
-                val cloud = inspectCloudProfile(slot)
-                if (cloud.error != null) {
-                    val msg = "Kontrol edilemedi ($timeTag): ${cloud.error}"
-                    prefs.lastAutoBackupStatus = msg
-                    return@withContext AutoBackupOutcome(false, msg, localRepos, localPlugins)
-                }
-
-                if (cloud.exists) {
-                    if (cloud.contentHash.isNotEmpty() && cloud.contentHash == snapshot.contentHash) {
-                        prefs.setLastBackupHash(slot, snapshot.contentHash)
-                        val msg = "Bulutla aynı ($timeTag) • Güncel"
-                        prefs.lastAutoBackupStatus = msg
-                        return@withContext AutoBackupOutcome(false, msg, localRepos, localPlugins)
-                    }
-                    // Safety guard 2: local plugin count dropped below half of cloud count
-                    if (cloud.pluginCount > 2 && localPlugins * 2 < cloud.pluginCount) {
-                        val msg = "Koruma kilidi ($timeTag): Yerel ($localPlugins) < Bulut (${cloud.pluginCount})/2, ezilmedi"
-                        prefs.lastAutoBackupStatus = msg
-                        return@withContext AutoBackupOutcome(false, msg, localRepos, localPlugins)
-                    }
-                }
-
-                // Something genuinely changed -> build full snapshot (with repo catalog URLs) & PUT once
-                val fullSnapshot = buildLocalSnapshot(fetchRepoCatalog = true)
-                val nowMs = System.currentTimeMillis()
-                val root = buildPayloadJson(slot, fullSnapshot, nowMs)
-                // Store lightweight fingerprint as contentHash so next startup's fast check matches!
-                root.put("contentHash", snapshot.contentHash)
-
-                val req = Request.Builder()
-                    .url(url)
-                    .put(root.toString().toRequestBody(jsonMedia))
-                    .build()
-
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val msg = "Yükleme hatası ($timeTag): HTTP ${resp.code}"
-                        prefs.lastAutoBackupStatus = msg
-                        return@withContext AutoBackupOutcome(false, msg, localRepos, localPlugins)
-                    }
-                }
-
-                prefs.setLastBackupHash(slot, snapshot.contentHash)
-                val msg = "Güncellendi ($timeTag): $localRepos depo, $localPlugins eklenti"
+            // Safety guard 1: empty / freshly reset device (e.g. only Hesap.Ren installed)
+            if (localPlugins <= 2) {
+                val msg = "Koruma kilidi ($timeTag): Cihazda $localPlugins eklenti var, bulut ezilmedi"
                 prefs.lastAutoBackupStatus = msg
-                AutoBackupOutcome(true, msg, localRepos, localPlugins)
-            } catch (t: Throwable) {
-                val msg = "Otomatik yedek hatası ($timeTag): ${t.message ?: "çevrimdışı"}"
-                prefs.lastAutoBackupStatus = msg
-                AutoBackupOutcome(false, msg)
+                return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
             }
+
+            // Fast local diff check (no network needed if nothing changed since last backup)
+            val lastLocalHash = prefs.getLastBackupHash(deviceKey)
+            if (lastLocalHash.isNotEmpty() && lastLocalHash == snapshot.contentHash) {
+                val msg = "Değişiklik yok ($timeTag) • Güncel"
+                prefs.lastAutoBackupStatus = msg
+                return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
+            }
+
+            // Check existing cloud node for this device before writing
+            val cloudRes = inspectCloudDevice(deviceKey)
+            if (cloudRes.isFailure) {
+                val err = cloudRes.exceptionOrNull()?.message ?: "çevrimdışı"
+                val msg = "Kontrol edilemedi ($timeTag): $err"
+                prefs.lastAutoBackupStatus = msg
+                return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
+            }
+
+            val cloud = cloudRes.getOrNull()
+            if (cloud != null) {
+                if (cloud.contentHash.isNotEmpty() && cloud.contentHash == snapshot.contentHash) {
+                    prefs.setLastBackupHash(deviceKey, snapshot.contentHash)
+                    val msg = "Bulutla aynı ($timeTag) • Güncel"
+                    prefs.lastAutoBackupStatus = msg
+                    return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
+                }
+                // Safety guard 2: local plugin count dropped below half of cloud count
+                if (cloud.pluginCount > 2 && localPlugins * 2 < cloud.pluginCount) {
+                    val msg = "Koruma kilidi ($timeTag): Yerel ($localPlugins) < Bulut (${cloud.pluginCount})/2, ezilmedi"
+                    prefs.lastAutoBackupStatus = msg
+                    return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
+                }
+            }
+
+            val fullSnapshot = buildLocalSnapshot(fetchRepoCatalog = true)
+            val nowMs = System.currentTimeMillis()
+            val root = buildPayloadJson(deviceKey, displayName, fullSnapshot, nowMs)
+            root.put("contentHash", snapshot.contentHash)
+
+            val req = Request.Builder()
+                .url(url)
+                .put(root.toString().toRequestBody(jsonMedia))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = "Yükleme hatası ($timeTag): HTTP ${resp.code}"
+                    prefs.lastAutoBackupStatus = msg
+                    return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
+                }
+            }
+
+            prefs.setLastBackupHash(deviceKey, snapshot.contentHash)
+            val msg = "Güncellendi ($timeTag): $localRepos depo, $localPlugins eklenti"
+            prefs.lastAutoBackupStatus = msg
+            AutoBackupOutcome(true, msg, displayName, localRepos, localPlugins)
+        } catch (t: Throwable) {
+            val msg = "Otomatik yedek hatası ($timeTag): ${t.message ?: "çevrimdışı"}"
+            prefs.lastAutoBackupStatus = msg
+            AutoBackupOutcome(false, msg, displayName)
         }
+    }
 
     suspend fun backupCurrentDevice(
-        slot: ProfileSlot = prefs.profileSlot,
+        customDeviceName: String = prefs.deviceName,
         onProgress: (String) -> Unit
-    ): Result<CloudProfileSummary> = withContext(Dispatchers.IO) {
-        val url = prefs.resolveProfileUrl(slot)
+    ): Result<CloudDeviceSummary> = withContext(Dispatchers.IO) {
+        val displayName = customDeviceName.trim().ifBlank { prefs.defaultDeviceName() }
+        val deviceKey = HesapPrefs.normalizeDeviceKey(displayName)
+        val url = prefs.resolveDeviceUrl(deviceKey)
             ?: return@withContext Result.failure(IllegalStateException("Önce kısa kod (veya Firebase URL) ve 6 haneli PIN girin."))
 
         try {
             onProgress("📦 Depolar ve aktif eklentiler okunuyor...")
-            // Compute fast hash first so startup auto-backup matches this exact state
             val fastHash = buildLocalSnapshot(fetchRepoCatalog = false).contentHash
             val fullSnapshot = buildLocalSnapshot(fetchRepoCatalog = true)
 
@@ -213,10 +284,10 @@ class HesapSyncEngine(
             }
 
             val nowMs = System.currentTimeMillis()
-            val root = buildPayloadJson(slot, fullSnapshot, nowMs)
+            val root = buildPayloadJson(deviceKey, displayName, fullSnapshot, nowMs)
             root.put("contentHash", fastHash)
 
-            onProgress("☁️ Buluta yükleniyor (${fullSnapshot.reposArr.length()} depo, ${fullSnapshot.pluginsArr.length()} eklenti)...")
+            onProgress("☁️ '$displayName' buluta yükleniyor (${fullSnapshot.reposArr.length()} depo, ${fullSnapshot.pluginsArr.length()} eklenti)...")
             val req = Request.Builder()
                 .url(url)
                 .put(root.toString().toRequestBody(jsonMedia))
@@ -228,16 +299,17 @@ class HesapSyncEngine(
                 }
             }
 
-            prefs.setLastBackupHash(slot, fastHash)
+            prefs.setLastBackupHash(deviceKey, fastHash)
             val dateStr = SimpleDateFormat("d MMM HH:mm", Locale("tr", "TR")).format(Date(nowMs))
             Result.success(
-                CloudProfileSummary(
-                    exists = true,
+                CloudDeviceSummary(
+                    deviceKey = deviceKey,
+                    displayName = displayName,
                     repoCount = fullSnapshot.reposArr.length(),
                     pluginCount = fullSnapshot.pluginsArr.length(),
                     hasSettings = prefs.includeSupErenSettings,
+                    updatedAtMs = nowMs,
                     updatedAtText = dateStr,
-                    deviceLabel = prefs.deviceLabel(),
                     contentHash = fastHash
                 )
             )
@@ -246,129 +318,18 @@ class HesapSyncEngine(
         }
     }
 
-    private suspend fun buildLocalSnapshot(fetchRepoCatalog: Boolean): LocalSnapshot {
-        val repos = RepositoryManager.getRepositories().sortedBy { it.url.lowercase(Locale.ROOT) }
-        val installedPlugins = PluginManager.getPluginsOnline().sortedBy { it.internalName.lowercase(Locale.ROOT) }
-
-        val pluginToRepoUrl = HashMap<String, String>()
-        val pluginToDownloadUrl = HashMap<String, String>()
-        if (fetchRepoCatalog) {
-            for (repo in repos) {
-                val wrappers = try { RepositoryManager.getRepoPlugins(repo) } catch (_: Throwable) { null }
-                if (wrappers != null) {
-                    for (w in wrappers) {
-                        val sp = w.plugin
-                        val key = "${sp.internalName.lowercase(Locale.ROOT)}|${sp.url}"
-                        pluginToRepoUrl[key] = repo.url
-                        pluginToRepoUrl[sp.internalName.lowercase(Locale.ROOT)] = repo.url
-                        pluginToDownloadUrl[sp.internalName.lowercase(Locale.ROOT)] = sp.url
-                    }
-                }
-            }
-        }
-
-        val reposArr = JSONArray()
-        val fpBuilder = StringBuilder("v2|repos:")
-        for (r in repos) {
-            val ro = JSONObject()
-            ro.put("name", r.name)
-            ro.put("url", r.url)
-            if (!r.iconUrl.isNullOrBlank()) ro.put("iconUrl", r.iconUrl)
-            if (!r.description.isNullOrBlank()) ro.put("description", r.description)
-            reposArr.put(ro)
-            fpBuilder.append(r.url.trim().lowercase(Locale.ROOT)).append(';')
-        }
-
-        fpBuilder.append("|plugins:")
-        val pluginsArr = JSONArray()
-        val seenPlugins = HashSet<String>()
-        for (p in installedPlugins) {
-            val nameKey = p.internalName.lowercase(Locale.ROOT)
-            val pUrl = p.url?.takeIf { it.startsWith("http") } ?: pluginToDownloadUrl[nameKey].orEmpty()
-            val repoUrl = pluginToRepoUrl["$nameKey|$pUrl"] ?: pluginToRepoUrl[nameKey].orEmpty()
-            val dedupeKey = "$nameKey|$repoUrl"
-            if (!seenPlugins.add(dedupeKey)) continue
-
-            val po = JSONObject()
-            po.put("internalName", p.internalName)
-            po.put("url", pUrl)
-            po.put("repoUrl", repoUrl)
-            po.put("version", p.version)
-            pluginsArr.put(po)
-
-            // Fingerprint uses stable fields only (independent of fetchRepoCatalog)
-            fpBuilder.append(nameKey).append(':').append(p.version).append(';')
-        }
-
-        val settingsObj = if (prefs.includeSupErenSettings) exportSupErenSettings() else null
-        fpBuilder.append("|settings:")
-        if (settingsObj != null) {
-            appendCanonicalSettingsFingerprint(settingsObj, fpBuilder)
-        } else {
-            fpBuilder.append("off")
-        }
-
-        return LocalSnapshot(
-            reposArr = reposArr,
-            pluginsArr = pluginsArr,
-            settingsObj = settingsObj,
-            contentHash = sha256Hex(fpBuilder.toString())
-        )
-    }
-
-    private fun buildPayloadJson(slot: ProfileSlot, snap: LocalSnapshot, nowMs: Long): JSONObject {
-        val root = JSONObject()
-        root.put("schema", "hesapren_v2")
-        root.put("profileSlot", slot.id)
-        root.put("updatedAtMs", nowMs)
-        root.put("deviceLabel", prefs.deviceLabel())
-        root.put("repos", snap.reposArr)
-        root.put("plugins", snap.pluginsArr)
-        if (snap.settingsObj != null) {
-            root.put("supErenSettings", snap.settingsObj)
-        }
-        return root
-    }
-
-    private fun appendCanonicalSettingsFingerprint(all: JSONObject, sb: StringBuilder) {
-        val fileNames = ArrayList<String>()
-        val it = all.keys()
-        while (it.hasNext()) fileNames.add(it.next())
-        fileNames.sort()
-        for (fn in fileNames) {
-            sb.append(fn).append('{')
-            val fObj = all.optJSONObject(fn) ?: continue
-            val keys = ArrayList<String>()
-            val kit = fObj.keys()
-            while (kit.hasNext()) keys.add(kit.next())
-            keys.sort()
-            for (k in keys) {
-                val typed = fObj.optJSONObject(k) ?: continue
-                sb.append(k).append('=').append(typed.optString("t")).append(':').append(typed.opt("v")).append(',')
-            }
-            sb.append('}')
-        }
-    }
-
-    private fun sha256Hex(input: String): String {
-        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        val out = StringBuilder(bytes.size * 2)
-        for (b in bytes) {
-            out.append(String.format(Locale.ROOT, "%02x", b))
-        }
-        return out.toString()
-    }
-
-    suspend fun restoreToCurrentDevice(
+    suspend fun restoreFromCloudDevice(
         activity: Activity,
-        slot: ProfileSlot = prefs.profileSlot,
+        deviceKey: String,
+        displayName: String,
         onProgress: (String) -> Unit
     ): RestoreReport = withContext(Dispatchers.IO) {
-        val url = prefs.resolveProfileUrl(slot)
+        val safeKey = HesapPrefs.normalizeDeviceKey(deviceKey)
+        val url = prefs.resolveDeviceUrl(safeKey)
             ?: return@withContext RestoreReport(0, 0, 0, 0, false, "Önce kısa kod ve 6 haneli PIN girin.")
 
         try {
-            onProgress("☁️ Bulut profili indiriliyor (${slot.label})...")
+            onProgress("☁️ '$displayName' yedeği indiriliyor...")
             val body = http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext RestoreReport(0, 0, 0, 0, false, "Bulut okunamadı (HTTP ${resp.code})")
@@ -376,7 +337,7 @@ class HesapSyncEngine(
                 resp.body?.string()?.trim().orEmpty()
             }
             if (body.isBlank() || body == "null") {
-                return@withContext RestoreReport(0, 0, 0, 0, false, "'${slot.label}' profilinde henüz yedek bulunamadı.")
+                return@withContext RestoreReport(0, 0, 0, 0, false, "'$displayName' için yedek bulunamadı.")
             }
 
             val root = JSONObject(body)
@@ -406,7 +367,6 @@ class HesapSyncEngine(
                     } catch (_: Throwable) {}
                 }
 
-                // Fetch latest plugins.json from this repo so we install up-to-date versions & hashes!
                 val wrappers = try { RepositoryManager.getRepoPlugins(repoData) } catch (_: Throwable) { null }
                 if (wrappers != null) {
                     for (w in wrappers) {
@@ -420,7 +380,7 @@ class HesapSyncEngine(
                 }
             }
 
-            // 2) Install every backed-up plugin across ALL repos!
+            // 2) Install every backed-up plugin across ALL repos
             val alreadyInstalled = PluginManager.getPluginsOnline()
                 .associateBy { it.internalName.lowercase(Locale.ROOT) }
 
@@ -435,7 +395,6 @@ class HesapSyncEngine(
                 if (internalName.isBlank()) continue
                 val nk = internalName.lowercase(Locale.ROOT)
 
-                // Never overwrite/unload HesapRen itself mid-restore
                 if (nk == "hesapren") {
                     skipped++
                     continue
@@ -476,7 +435,7 @@ class HesapSyncEngine(
                 if (ok) installed++ else failed++
             }
 
-            // 3) Restore SupEren plugin settings (and sync account credentials into Senkron/Gunluk/Birlikte)
+            // 3) Restore SupEren plugin settings
             var settingsRestored = false
             if (prefs.includeSupErenSettings) {
                 val settingsObj = root.optJSONObject("supErenSettings")
@@ -488,10 +447,9 @@ class HesapSyncEngine(
                 propagateCredentialsToSupErenPlugins()
             }
 
-            // Record cloud hash locally so if user enables auto-backup later, no redundant upload happens
             val cloudHash = root.optString("contentHash", "")
-            if (cloudHash.isNotEmpty()) {
-                prefs.setLastBackupHash(slot, cloudHash)
+            if (cloudHash.isNotEmpty() && safeKey == prefs.currentDeviceKey()) {
+                prefs.setLastBackupHash(safeKey, cloudHash)
             }
 
             RestoreReport(
@@ -504,6 +462,123 @@ class HesapSyncEngine(
         } catch (t: Throwable) {
             RestoreReport(0, 0, 0, 0, false, "Geri yükleme hatası: ${t.message ?: "bilinmeyen hata"}")
         }
+    }
+
+    private suspend fun buildLocalSnapshot(fetchRepoCatalog: Boolean): LocalSnapshot {
+        val repos = RepositoryManager.getRepositories().sortedBy { it.url.lowercase(Locale.ROOT) }
+        val installedPlugins = PluginManager.getPluginsOnline().sortedBy { it.internalName.lowercase(Locale.ROOT) }
+
+        val pluginToRepoUrl = HashMap<String, String>()
+        val pluginToDownloadUrl = HashMap<String, String>()
+        if (fetchRepoCatalog) {
+            for (repo in repos) {
+                val wrappers = try { RepositoryManager.getRepoPlugins(repo) } catch (_: Throwable) { null }
+                if (wrappers != null) {
+                    for (w in wrappers) {
+                        val sp = w.plugin
+                        val key = "${sp.internalName.lowercase(Locale.ROOT)}|${sp.url}"
+                        pluginToRepoUrl[key] = repo.url
+                        pluginToRepoUrl[sp.internalName.lowercase(Locale.ROOT)] = repo.url
+                        pluginToDownloadUrl[sp.internalName.lowercase(Locale.ROOT)] = sp.url
+                    }
+                }
+            }
+        }
+
+        val reposArr = JSONArray()
+        val fpBuilder = StringBuilder("v3|repos:")
+        for (r in repos) {
+            val ro = JSONObject()
+            ro.put("name", r.name)
+            ro.put("url", r.url)
+            if (!r.iconUrl.isNullOrBlank()) ro.put("iconUrl", r.iconUrl)
+            if (!r.description.isNullOrBlank()) ro.put("description", r.description)
+            reposArr.put(ro)
+            fpBuilder.append(r.url.trim().lowercase(Locale.ROOT)).append(';')
+        }
+
+        fpBuilder.append("|plugins:")
+        val pluginsArr = JSONArray()
+        val seenPlugins = HashSet<String>()
+        for (p in installedPlugins) {
+            val nameKey = p.internalName.lowercase(Locale.ROOT)
+            val pUrl = p.url?.takeIf { it.startsWith("http") } ?: pluginToDownloadUrl[nameKey].orEmpty()
+            val repoUrl = pluginToRepoUrl["$nameKey|$pUrl"] ?: pluginToRepoUrl[nameKey].orEmpty()
+            val dedupeKey = "$nameKey|$repoUrl"
+            if (!seenPlugins.add(dedupeKey)) continue
+
+            val po = JSONObject()
+            po.put("internalName", p.internalName)
+            po.put("url", pUrl)
+            po.put("repoUrl", repoUrl)
+            po.put("version", p.version)
+            pluginsArr.put(po)
+
+            fpBuilder.append(nameKey).append(':').append(p.version).append(';')
+        }
+
+        val settingsObj = if (prefs.includeSupErenSettings) exportSupErenSettings() else null
+        fpBuilder.append("|settings:")
+        if (settingsObj != null) {
+            appendCanonicalSettingsFingerprint(settingsObj, fpBuilder)
+        } else {
+            fpBuilder.append("off")
+        }
+
+        return LocalSnapshot(
+            reposArr = reposArr,
+            pluginsArr = pluginsArr,
+            settingsObj = settingsObj,
+            contentHash = sha256Hex(fpBuilder.toString())
+        )
+    }
+
+    private fun buildPayloadJson(
+        deviceKey: String,
+        displayName: String,
+        snap: LocalSnapshot,
+        nowMs: Long
+    ): JSONObject {
+        val root = JSONObject()
+        root.put("schema", "hesapren_v3")
+        root.put("deviceKey", deviceKey)
+        root.put("displayName", displayName)
+        root.put("updatedAtMs", nowMs)
+        root.put("repos", snap.reposArr)
+        root.put("plugins", snap.pluginsArr)
+        if (snap.settingsObj != null) {
+            root.put("supErenSettings", snap.settingsObj)
+        }
+        return root
+    }
+
+    private fun appendCanonicalSettingsFingerprint(all: JSONObject, sb: StringBuilder) {
+        val fileNames = ArrayList<String>()
+        val it = all.keys()
+        while (it.hasNext()) fileNames.add(it.next())
+        fileNames.sort()
+        for (fn in fileNames) {
+            sb.append(fn).append('{')
+            val fObj = all.optJSONObject(fn) ?: continue
+            val keys = ArrayList<String>()
+            val kit = fObj.keys()
+            while (kit.hasNext()) keys.add(kit.next())
+            keys.sort()
+            for (k in keys) {
+                val typed = fObj.optJSONObject(k) ?: continue
+                sb.append(k).append('=').append(typed.optString("t")).append(':').append(typed.opt("v")).append(',')
+            }
+            sb.append('}')
+        }
+    }
+
+    private fun sha256Hex(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val out = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            out.append(String.format(Locale.ROOT, "%02x", b))
+        }
+        return out.toString()
     }
 
     private fun exportSupErenSettings(): JSONObject {

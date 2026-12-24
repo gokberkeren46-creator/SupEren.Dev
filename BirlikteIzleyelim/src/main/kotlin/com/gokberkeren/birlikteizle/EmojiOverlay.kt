@@ -25,10 +25,9 @@ import kotlin.random.Random
 
 /**
  * Lightweight programmatic overlay attached to the active player screen:
- * - On Tablet / Phone: Keeps the fast top-right `😊` trigger + horizontal picker bar.
- * - On Android TV: Appends a native-feeling `😊 Tepki` button to the VERY END of
- *   CloudStream's `bottom_player_bar` (after Sources / Tracks / Speed) and opens
- *   a D-pad friendly emoji strip directly above it, restoring focus cleanly.
+ * - On BOTH Android TV and Tablet/Phone: Keeps a fast, always-accessible top-right `😊` trigger
+ *   + horizontal emoji picker bar independent of CloudStream's player control bar timeout.
+ * - Picker auto-hide timer is 12 seconds and resets whenever focus moves or D-pad keys are pressed.
  */
 class EmojiOverlay(private val roomManager: RoomManager) {
 
@@ -37,8 +36,6 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     private var overlayRoot: FrameLayout? = null
     private var pickerBar: LinearLayout? = null
     private var triggerBtn: TextView? = null
-    private var tvBottomBarRef: ViewGroup? = null
-    private var tvBarBtn: TextView? = null
     private var isTvDevice: Boolean = false
     private var hidePickerRunnable: Runnable? = null
 
@@ -49,7 +46,6 @@ class EmojiOverlay(private val roomManager: RoomManager) {
 
     fun attach(container: ViewGroup) {
         if (hostParent === container && overlayRoot != null) {
-            ensureTvBottomButton()
             updateVisibility()
             return
         }
@@ -80,6 +76,12 @@ class EmojiOverlay(private val roomManager: RoomManager) {
                 cornerRadius = dp(24).toFloat()
                 setStroke(dp(1), 0x996366F1.toInt())
             }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
         }
 
         QUICK_EMOJIS.forEach { emoji ->
@@ -89,200 +91,104 @@ class EmojiOverlay(private val roomManager: RoomManager) {
                 gravity = Gravity.CENTER
                 isFocusable = true
                 isClickable = true
-                background = focusableCircleBg(ctx, 0x00000000, 0xAA6366F1.toInt())
+                background = focusableCircleBg(ctx, 0x00000000, 0xCC6366F1.toInt())
                 val size = if (isTvDevice) dp(44) else dp(38)
                 layoutParams = LinearLayout.LayoutParams(size, size).apply {
                     marginStart = dp(3)
                     marginEnd = dp(3)
                 }
-                setOnKeyListener { _, keyCode, event ->
-                    if (event.action == KeyEvent.ACTION_DOWN &&
-                        (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
-                    ) {
-                        hidePicker(restoreTvFocus = true)
-                        true
-                    } else {
-                        false
+                setOnFocusChangeListener { _, hasFocus ->
+                    if (hasFocus && bar.visibility == View.VISIBLE) {
+                        resetHideTimer()
                     }
+                }
+                setOnKeyListener { _, keyCode, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (keyCode == KeyEvent.KEYCODE_BACK ||
+                            keyCode == KeyEvent.KEYCODE_ESCAPE ||
+                            keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                        ) {
+                            hidePicker(restoreFocus = true)
+                            return@setOnKeyListener true
+                        }
+                        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                            keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                            keyCode == KeyEvent.KEYCODE_DPAD_UP
+                        ) {
+                            resetHideTimer()
+                        }
+                    }
+                    false
                 }
                 setOnClickListener {
                     roomManager.sendReaction(emoji)
-                    hidePicker(restoreTvFocus = true)
+                    hidePicker(restoreFocus = isTvDevice)
                 }
             }
             bar.addView(btn)
         }
 
-        if (isTvDevice) {
-            // TV: place picker bar floating cleanly above the right side of bottom_player_bar
-            val pickerLp = FrameLayout.LayoutParams(
+        // Top-right controls row `[ picker bar ] [ 😊 trigger ]` on BOTH TV and Tablet/Phone
+        val controlsRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END
+                Gravity.TOP or Gravity.END
             ).apply {
-                bottomMargin = dp(88)
-                marginEnd = dp(28)
+                topMargin = dp(if (isTvDevice) 22 else 18)
+                marginEnd = dp(if (isTvDevice) 24 else 18)
             }
-            root.addView(bar, pickerLp)
-        } else {
-            // Tablet / Phone: keep top-right controls row `[ picker bar ] [ 😊 trigger ]`
-            val controlsRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.END
-                ).apply {
-                    topMargin = dp(18)
-                    marginEnd = dp(18)
-                }
-            }
-            bar.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(8)
-            }
-
-            val trigger = TextView(ctx).apply {
-                text = "😊"
-                textSize = 19f
-                gravity = Gravity.CENTER
-                alpha = 0.72f
-                isFocusable = true
-                isClickable = true
-                background = focusableCircleBg(ctx, 0x99121622.toInt(), 0xCC6366F1.toInt())
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
-                setOnFocusChangeListener { _, hasFocus ->
-                    alpha = if (hasFocus) 1.0f else 0.72f
-                }
-                setOnClickListener {
-                    if (bar.visibility == View.VISIBLE) {
-                        hidePicker(restoreTvFocus = false)
-                    } else {
-                        showPicker()
-                    }
-                }
-            }
-
-            controlsRow.addView(bar)
-            controlsRow.addView(trigger)
-            root.addView(controlsRow)
-            triggerBtn = trigger
         }
+
+        val triggerSize = if (isTvDevice) dp(48) else dp(42)
+        val trigger = TextView(ctx).apply {
+            text = "😊"
+            textSize = if (isTvDevice) 21f else 19f
+            gravity = Gravity.CENTER
+            alpha = 0.78f
+            isFocusable = true
+            isClickable = true
+            background = focusableCircleBg(ctx, 0x99121622.toInt(), 0xCC6366F1.toInt())
+            layoutParams = LinearLayout.LayoutParams(triggerSize, triggerSize)
+            setOnFocusChangeListener { _, hasFocus ->
+                alpha = if (hasFocus) 1.0f else 0.78f
+            }
+            setOnClickListener {
+                if (bar.visibility == View.VISIBLE) {
+                    hidePicker(restoreFocus = false)
+                } else {
+                    showPicker()
+                }
+            }
+        }
+
+        controlsRow.addView(bar)
+        controlsRow.addView(trigger)
+        root.addView(controlsRow)
 
         container.addView(root)
         hostParent = container
         overlayRoot = root
         pickerBar = bar
+        triggerBtn = trigger
 
-        if (isTvDevice) {
-            ensureTvBottomButton()
-        }
         updateVisibility()
-    }
-
-    /**
-     * Ensures the TV `😊 Tepki` button is attached to `bottom_player_bar` and ALWAYS sits
-     * as the very last child at the end of the row.
-     */
-    fun ensureTvBottomButton() {
-        if (!isTvDevice) return
-        val container = hostParent ?: return
-        val ctx = container.context
-        val barId = ctx.resources.getIdentifier("bottom_player_bar", "id", ctx.packageName)
-        if (barId == 0) return
-        val bottomBar = container.findViewById<ViewGroup>(barId) ?: return
-        tvBottomBarRef = bottomBar
-
-        val d = ctx.resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * d).toInt()
-
-        var btn = tvBarBtn
-        if (btn == null) {
-            val normalBg = GradientDrawable().apply {
-                setColor(0x33FFFFFF)
-                cornerRadius = dp(20).toFloat()
-            }
-            val focusedBg = GradientDrawable().apply {
-                setColor(0xFF6366F1.toInt())
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(2), Color.WHITE)
-            }
-            btn = TextView(ctx).apply {
-                tag = TV_BAR_BTN_TAG
-                id = View.generateViewId()
-                text = "😊 Tepki"
-                textSize = 13f
-                setTextColor(Color.WHITE)
-                setTypeface(typeface, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = StateListDrawable().apply {
-                    addState(intArrayOf(android.R.attr.state_focused), focusedBg)
-                    addState(intArrayOf(android.R.attr.state_pressed), focusedBg)
-                    addState(intArrayOf(), normalBg)
-                }
-                isClickable = true
-                isFocusable = true
-                isFocusableInTouchMode = false
-                setOnClickListener {
-                    if (pickerBar?.visibility == View.VISIBLE) {
-                        hidePicker(restoreTvFocus = true)
-                    } else {
-                        showPicker()
-                    }
-                }
-            }
-            tvBarBtn = btn
-        }
-
-        val currentParent = btn.parent as? ViewGroup
-        if (currentParent !== bottomBar) {
-            currentParent?.let { try { it.removeView(btn) } catch (_: Throwable) {} }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = dp(8)
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            bottomBar.addView(btn, lp)
-        } else if (bottomBar.indexOfChild(btn) != bottomBar.childCount - 1) {
-            // Always keep it at the very end of bottom_player_bar!
-            try {
-                bottomBar.removeView(btn)
-                bottomBar.addView(btn)
-            } catch (_: Throwable) {}
-        }
-
-        btn.visibility = if (roomManager.isInRoom()) View.VISIBLE else View.GONE
     }
 
     fun updateVisibility() {
         val inRoom = roomManager.isInRoom()
         val visible = if (inRoom) View.VISIBLE else View.GONE
         overlayRoot?.visibility = visible
-        if (isTvDevice) {
-            ensureTvBottomButton()
-            tvBarBtn?.visibility = visible
-        }
         if (!inRoom) {
-            hidePicker(restoreTvFocus = false)
+            hidePicker(restoreFocus = false)
         }
     }
 
     fun detach() {
         hidePickerRunnable?.let { mainHandler.removeCallbacks(it) }
         hidePickerRunnable = null
-        val tvBtn = tvBarBtn
-        val tvBar = tvBottomBarRef ?: (tvBtn?.parent as? ViewGroup)
-        if (tvBtn != null && tvBar != null) {
-            try { tvBar.removeView(tvBtn) } catch (_: Throwable) {}
-        }
-        tvBarBtn = null
-        tvBottomBarRef = null
 
         val root = overlayRoot
         val parent = hostParent
@@ -379,24 +285,28 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         }
     }
 
+    private fun resetHideTimer() {
+        hidePickerRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { hidePicker(restoreFocus = isTvDevice) }
+        hidePickerRunnable = r
+        mainHandler.postDelayed(r, PICKER_TIMEOUT_MS)
+    }
+
     private fun showPicker() {
         val bar = pickerBar ?: return
         overlayRoot?.bringToFront()
         bar.visibility = View.VISIBLE
         bar.getChildAt(0)?.requestFocus()
-        hidePickerRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = Runnable { hidePicker(restoreTvFocus = isTvDevice) }
-        hidePickerRunnable = r
-        mainHandler.postDelayed(r, 7_000L)
+        resetHideTimer()
     }
 
-    private fun hidePicker(restoreTvFocus: Boolean = false) {
+    private fun hidePicker(restoreFocus: Boolean = false) {
         hidePickerRunnable?.let { mainHandler.removeCallbacks(it) }
         hidePickerRunnable = null
         val wasVisible = pickerBar?.visibility == View.VISIBLE
         pickerBar?.visibility = View.GONE
-        if (wasVisible && restoreTvFocus && isTvDevice) {
-            tvBarBtn?.requestFocus()
+        if (wasVisible && restoreFocus) {
+            triggerBtn?.requestFocus()
         }
     }
 
@@ -420,7 +330,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     }
 
     companion object {
-        private const val TV_BAR_BTN_TAG = "birlikte_tv_emoji_btn"
+        private const val PICKER_TIMEOUT_MS = 12_000L
         private val QUICK_EMOJIS = listOf("😂", "❤️", "🔥", "💀", "😱", "😭", "🤬", "🤯")
     }
 }

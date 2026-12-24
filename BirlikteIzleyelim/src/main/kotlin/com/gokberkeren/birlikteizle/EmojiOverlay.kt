@@ -221,7 +221,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             Window.Callback::class.java.classLoader,
             arrayOf(Window.Callback::class.java)
         ) { _, method, args ->
-            if (method.declaringClass == Any::class.java) {
+            if (method.declaringClass.name == "java.lang.Object") {
                 return@newProxyInstance when (method.name) {
                     "equals" -> args?.getOrNull(0) === createdProxy
                     "hashCode" -> System.identityHashCode(currentCb)
@@ -236,11 +236,8 @@ class EmojiOverlay(private val roomManager: RoomManager) {
                 }
             }
             try {
-                if (args == null) {
-                    method.invoke(currentCb)
-                } else {
-                    method.invoke(currentCb, *args)
-                }
+                val invokeArgs: Array<Any?> = if (args == null) emptyArray() else Array(args.size) { args[it] }
+                method.invoke(currentCb, *invokeArgs)
             } catch (e: InvocationTargetException) {
                 throw e.targetException
             }

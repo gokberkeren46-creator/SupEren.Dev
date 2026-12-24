@@ -7,6 +7,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
@@ -15,6 +17,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.RepositoryManager
 import kotlinx.coroutines.CoroutineScope
@@ -226,6 +229,7 @@ object HesapDialog {
 
         var btnDelete: TextView? = null
         var btnRestore: TextView? = null
+        var btnRestoreSettingsOnly: TextView? = null
 
         fun resetDeleteConfirm() {
             deleteConfirmKey = null
@@ -238,7 +242,8 @@ object HesapDialog {
 
         fun updateSelectionButtons() {
             val sel = selectedDevice
-            btnRestore?.text = if (sel != null) "⬇️ '${sel.displayName}' Kur" else "⬇️ Seçili Yedekten Kur"
+            btnRestore?.text = if (sel != null) "⬇️ '${sel.displayName}' İndir" else "⬇️ Eklenti + Ayar İndir"
+            btnRestoreSettingsOnly?.text = if (sel != null) "🎨 Sadece '${sel.displayName}' Ayarlarını Yükle" else "🎨 Sadece Ayarları Yükle"
             if (deleteConfirmKey != sel?.deviceKey) {
                 resetDeleteConfirm()
             }
@@ -381,44 +386,74 @@ object HesapDialog {
             }
         }
 
-        val restoreBtnView = makeChip(activity, "⬇️ Seçili Yedekten Kur", true, d) {
-            if (busy) return@makeChip
+        fun runRestore(restorePlugins: Boolean) {
+            if (busy) return
             saveInputs()
             if (!prefs.isConfigured()) {
                 tvStatus.setTextColor(Color.parseColor("#F87171"))
                 tvStatus.text = "Lütfen kısa kod / sunucu ve 6 haneli PIN girin."
-                return@makeChip
+                return
             }
             val target = selectedDevice
             if (target == null) {
                 tvStatus.setTextColor(Color.parseColor("#F87171"))
                 tvStatus.text = "Lütfen buluttaki listeden bir cihaz yedeği seçin."
-                return@makeChip
+                return
             }
             busy = true
             resetDeleteConfirm()
             tvStatus.setTextColor(Color.parseColor("#C084FC"))
-            tvStatus.text = "'${target.displayName}' yedeğinden kurulum başlatılıyor..."
+            tvStatus.text = if (restorePlugins) {
+                "'${target.displayName}' yedeği indiriliyor (çakışmasız mod)..."
+            } else {
+                "'${target.displayName}' ayarları yükleniyor..."
+            }
             uiScope.launch {
-                val report = engine.restoreFromCloudDevice(activity, target.deviceKey, target.displayName) { msg ->
+                val report = engine.restoreFromCloudDevice(
+                    activity = activity,
+                    deviceKey = target.deviceKey,
+                    displayName = target.displayName,
+                    restorePlugins = restorePlugins
+                ) { msg ->
                     uiScope.launch { tvStatus.text = msg }
                 }
                 busy = false
                 if (report.error != null) {
                     tvStatus.setTextColor(Color.parseColor("#F87171"))
                     tvStatus.text = "❌ ${report.error}"
-                } else {
-                    tvStatus.setTextColor(Color.parseColor("#34D399"))
-                    val failTxt = if (report.pluginsFailed > 0) " (${report.pluginsFailed} hata)" else ""
-                    val setTxt = buildString {
-                        if (report.cloudStreamRestored) append(" • CS ayar/kitaplık")
-                        if (report.settingsRestored) append(" • SupEren ayarları")
-                        if (isNotEmpty()) append(" yüklendi")
-                    }
-                    tvStatus.text = "✅ Tamamlandı: ${report.reposAdded} yeni depo, ${report.pluginsInstalled} eklenti kuruldu, " +
-                        "${report.pluginsSkippedExisting} zaten güncel$failTxt$setTxt. Tam etki için CloudStream'i yeniden başlatın."
+                    return@launch
+                }
+
+                tvStatus.setTextColor(Color.parseColor("#34D399"))
+                val parts = ArrayList<String>()
+                if (restorePlugins) {
+                    parts.add("${report.reposAdded} depo, ${report.pluginsInstalled} eklenti indirildi (${report.pluginsSkippedExisting} güncel)")
+                    if (report.pluginsFailed > 0) parts.add("${report.pluginsFailed} hata")
+                }
+                if (report.cloudStreamRestored) {
+                    parts.add("${report.csSettingsCount} CS ayarı + ${report.csDataStoreCount} kitaplık/hesap")
+                } else if (prefs.includeCloudStreamSettings) {
+                    parts.add("Not: Bu yedekte CS ayarı yok (kaynak cihazda v5 ile tekrar yedekleyin)")
+                }
+                if (report.settingsRestored) {
+                    parts.add("${report.supErenFilesCount} SupEren ayarı")
+                }
+                val summary = "✅ " + parts.joinToString(" • ") +
+                    if (restorePlugins) "\nİndirilen eklentiler CloudStream yeniden açıldığında çakışmadan devreye girer." else ""
+                tvStatus.text = summary
+
+                if (report.cloudStreamRestored || report.settingsRestored) {
+                    Toast.makeText(activity.applicationContext, summary, Toast.LENGTH_LONG).show()
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        try { dialog.dismiss() } catch (_: Throwable) {}
+                        try { activity.recreate() } catch (_: Throwable) {}
+                    }, 900L)
                 }
             }
+        }
+
+        val restoreBtnView = makeChip(activity, "⬇️ Eklenti + Ayar İndir", true, d) {
+            runRestore(restorePlugins = true)
         }
         btnRestore = restoreBtnView
 
@@ -427,6 +462,14 @@ object HesapDialog {
         })
         actionsRow.addView(restoreBtnView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
         card.addView(actionsRow)
+
+        val settingsOnlyBtnView = makeChip(activity, "🎨 Sadece Ayarları Yükle", false, d) {
+            runRestore(restorePlugins = false)
+        }
+        btnRestoreSettingsOnly = settingsOnlyBtnView
+        card.addView(settingsOnlyBtnView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
 
         // Secondary row: Refresh + 2-tap confirm Delete
         val secondaryRow = LinearLayout(activity).apply {

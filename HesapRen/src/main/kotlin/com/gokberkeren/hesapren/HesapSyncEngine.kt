@@ -2,10 +2,12 @@ package com.gokberkeren.hesapren
 
 import android.app.Activity
 import android.content.Context
+import android.content.SharedPreferences
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.RepositoryManager
 import com.lagradost.cloudstream3.plugins.SitePlugin
 import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
+import com.lagradost.cloudstream3.utils.DataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -47,7 +49,10 @@ data class RestoreReport(
     val pluginsFailed: Int,
     val settingsRestored: Boolean,
     val error: String? = null,
-    val cloudStreamRestored: Boolean = false
+    val cloudStreamRestored: Boolean = false,
+    val csSettingsCount: Int = 0,
+    val csDataStoreCount: Int = 0,
+    val supErenFilesCount: Int = 0
 )
 
 private data class LocalSnapshot(
@@ -331,6 +336,7 @@ class HesapSyncEngine(
         activity: Activity,
         deviceKey: String,
         displayName: String,
+        restorePlugins: Boolean = true,
         onProgress: (String) -> Unit
     ): RestoreReport = withContext(Dispatchers.IO) {
         val safeKey = HesapPrefs.normalizeDeviceKey(deviceKey)
@@ -353,123 +359,146 @@ class HesapSyncEngine(
             val reposArr = root.optJSONArray("repos") ?: JSONArray()
             val pluginsArr = root.optJSONArray("plugins") ?: JSONArray()
 
-            // 1) Add all backed-up repositories and collect fresh latest SitePlugin metadata
             var reposAdded = 0
-            val freshByRepoAndName = HashMap<String, Pair<SitePlugin, String>>()
-            val freshByName = HashMap<String, Pair<SitePlugin, String>>()
-            val existingRepoUrls = RepositoryManager.getRepositories().map { it.url }.toSet()
-
-            for (i in 0 until reposArr.length()) {
-                val ro = reposArr.optJSONObject(i) ?: continue
-                val rName = ro.optString("name", "").trim()
-                val rUrl = ro.optString("url", "").trim()
-                if (rUrl.isBlank()) continue
-                val rIcon = ro.optString("iconUrl", "").takeIf { it.isNotBlank() }
-                val rDesc = ro.optString("description", "").takeIf { it.isNotBlank() }
-
-                onProgress("📂 Depo ekleniyor (${i + 1}/${reposArr.length()}): ${rName.ifBlank { rUrl }}")
-                val repoData = RepositoryData(iconUrl = rIcon, name = rName.ifBlank { "Depo" }, url = rUrl, description = rDesc)
-                if (rUrl !in existingRepoUrls) {
-                    try {
-                        RepositoryManager.addRepository(repoData)
-                        reposAdded++
-                    } catch (_: Throwable) {}
-                }
-
-                val wrappers = try { RepositoryManager.getRepoPlugins(repoData) } catch (_: Throwable) { null }
-                if (wrappers != null) {
-                    for (w in wrappers) {
-                        val sp = w.plugin
-                        val nk = sp.internalName.lowercase(Locale.ROOT)
-                        freshByRepoAndName["$rUrl|$nk"] = sp to rUrl
-                        if (!freshByName.containsKey(nk)) {
-                            freshByName[nk] = sp to rUrl
-                        }
-                    }
-                }
-            }
-
-            // 2) Install every backed-up plugin across ALL repos
-            val alreadyInstalled = PluginManager.getPluginsOnline()
-                .associateBy { it.internalName.lowercase(Locale.ROOT) }
-
             var installed = 0
             var skipped = 0
             var failed = 0
-            val total = pluginsArr.length()
 
-            for (i in 0 until total) {
-                val po = pluginsArr.optJSONObject(i) ?: continue
-                val internalName = po.optString("internalName", "").trim()
-                if (internalName.isBlank()) continue
-                val nk = internalName.lowercase(Locale.ROOT)
-
-                if (nk == "hesapren") {
-                    skipped++
-                    continue
+            if (restorePlugins) {
+                // 1) Add missing repositories with strict URL + name deduplication (prevents duplicate SupEren.Dev!)
+                val freshByRepoAndName = HashMap<String, Pair<SitePlugin, String>>()
+                val freshByName = HashMap<String, Pair<SitePlugin, String>>()
+                val existingRepos = RepositoryManager.getRepositories()
+                val existingByNormUrl = HashMap<String, RepositoryData>()
+                val existingByNormName = HashMap<String, RepositoryData>()
+                for (er in existingRepos) {
+                    existingByNormUrl[normalizeRepoUrl(er.url)] = er
+                    val nn = er.name.trim().lowercase(Locale.ROOT)
+                    if (nn.isNotEmpty()) existingByNormName[nn] = er
                 }
 
-                val savedUrl = po.optString("url", "").trim()
-                val savedRepoUrl = po.optString("repoUrl", "").trim()
-                val freshPair = freshByRepoAndName["$savedRepoUrl|$nk"] ?: freshByName[nk]
-                val targetPluginUrl = freshPair?.first?.url?.takeIf { it.startsWith("http") } ?: savedUrl
-                val targetHash = freshPair?.first?.fileHash
-                val targetRepoUrl = freshPair?.second?.takeIf { it.isNotBlank() } ?: savedRepoUrl
-                val targetVersion = freshPair?.first?.version ?: po.optInt("version", 1)
+                for (i in 0 until reposArr.length()) {
+                    val ro = reposArr.optJSONObject(i) ?: continue
+                    val rName = ro.optString("name", "").trim()
+                    val rUrl = ro.optString("url", "").trim()
+                    if (rUrl.isBlank()) continue
+                    val rIcon = ro.optString("iconUrl", "").takeIf { it.isNotBlank() }
+                    val rDesc = ro.optString("description", "").takeIf { it.isNotBlank() }
 
-                val existing = alreadyInstalled[nk]
-                if (existing != null && existing.version >= targetVersion) {
-                    skipped++
-                    continue
+                    val normUrl = normalizeRepoUrl(rUrl)
+                    val normName = rName.lowercase(Locale.ROOT)
+                    val matchedExisting = existingByNormUrl[normUrl]
+                        ?: if (normName.isNotEmpty()) existingByNormName[normName] else null
+
+                    val activeRepoData = if (matchedExisting != null) {
+                        matchedExisting
+                    } else {
+                        onProgress("📂 Depo ekleniyor (${i + 1}/${reposArr.length()}): ${rName.ifBlank { rUrl }}")
+                        val newRepo = RepositoryData(iconUrl = rIcon, name = rName.ifBlank { "Depo" }, url = rUrl, description = rDesc)
+                        try {
+                            RepositoryManager.addRepository(newRepo)
+                            reposAdded++
+                            existingByNormUrl[normUrl] = newRepo
+                            if (normName.isNotEmpty()) existingByNormName[normName] = newRepo
+                        } catch (_: Throwable) {}
+                        newRepo
+                    }
+
+                    val wrappers = try { RepositoryManager.getRepoPlugins(activeRepoData) } catch (_: Throwable) { null }
+                    if (wrappers != null) {
+                        for (w in wrappers) {
+                            val sp = w.plugin
+                            val nk = sp.internalName.lowercase(Locale.ROOT)
+                            freshByRepoAndName["$normUrl|$nk"] = sp to activeRepoData.url
+                            if (!freshByName.containsKey(nk)) {
+                                freshByName[nk] = sp to activeRepoData.url
+                            }
+                        }
+                    }
                 }
 
-                if (!targetPluginUrl.startsWith("http") || targetRepoUrl.isBlank()) {
-                    failed++
-                    continue
-                }
+                // 2) Download every backed-up plugin with loadPlugin = false (no hot-load clashes; activates cleanly on restart)
+                val alreadyInstalled = PluginManager.getPluginsOnline()
+                    .associateBy { it.internalName.lowercase(Locale.ROOT) }
 
-                onProgress("⬇️ Kuruluyor (${i + 1}/$total): $internalName")
-                val ok = try {
-                    PluginManager.downloadPlugin(
-                        activity = activity,
-                        pluginUrl = targetPluginUrl,
-                        pluginHash = targetHash,
-                        internalName = internalName,
-                        repositoryUrl = targetRepoUrl,
-                        loadPlugin = true
-                    )
-                } catch (_: Throwable) {
-                    false
+                val total = pluginsArr.length()
+                for (i in 0 until total) {
+                    val po = pluginsArr.optJSONObject(i) ?: continue
+                    val internalName = po.optString("internalName", "").trim()
+                    if (internalName.isBlank()) continue
+                    val nk = internalName.lowercase(Locale.ROOT)
+
+                    if (nk == "hesapren") {
+                        skipped++
+                        continue
+                    }
+
+                    val savedUrl = po.optString("url", "").trim()
+                    val savedRepoUrl = po.optString("repoUrl", "").trim()
+                    val savedNormRepo = normalizeRepoUrl(savedRepoUrl)
+                    val freshPair = freshByRepoAndName["$savedNormRepo|$nk"] ?: freshByName[nk]
+                    val targetPluginUrl = freshPair?.first?.url?.takeIf { it.startsWith("http") } ?: savedUrl
+                    val targetHash = freshPair?.first?.fileHash
+                    val targetRepoUrl = freshPair?.second?.takeIf { it.isNotBlank() } ?: savedRepoUrl
+                    val targetVersion = freshPair?.first?.version ?: po.optInt("version", 1)
+
+                    val existing = alreadyInstalled[nk]
+                    if (existing != null && existing.version >= targetVersion) {
+                        skipped++
+                        continue
+                    }
+
+                    if (!targetPluginUrl.startsWith("http") || targetRepoUrl.isBlank()) {
+                        failed++
+                        continue
+                    }
+
+                    onProgress("⬇️ İndiriliyor (${i + 1}/$total): $internalName")
+                    val ok = try {
+                        PluginManager.downloadPlugin(
+                            activity = activity,
+                            pluginUrl = targetPluginUrl,
+                            pluginHash = targetHash,
+                            internalName = internalName,
+                            repositoryUrl = targetRepoUrl,
+                            loadPlugin = false
+                        )
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (ok) installed++ else failed++
                 }
-                if (ok) installed++ else failed++
             }
 
-            // 3) Restore SupEren plugin settings
+            // 3) Restore SupEren plugin settings (synchronous commit!)
             var settingsRestored = false
+            var supErenFilesCount = 0
             if (prefs.includeSupErenSettings) {
                 val settingsObj = root.optJSONObject("supErenSettings")
                 if (settingsObj != null && settingsObj.length() > 0) {
                     onProgress("⚙️ SupEren ayarları geri yükleniyor...")
-                    importSupErenSettings(settingsObj)
-                    settingsRestored = true
+                    supErenFilesCount = importSupErenSettings(settingsObj)
+                    settingsRestored = supErenFilesCount > 0
                 }
                 propagateCredentialsToSupErenPlugins()
             }
 
-            // 4) Restore CloudStream settings, library & linked accounts (watch history & device-breaking keys excluded)
+            // 4) Restore CloudStream settings, library & linked accounts (synchronous commit via DataStore!)
             var cloudStreamRestored = false
+            var csSettingsCount = 0
+            var csDataStoreCount = 0
             if (prefs.includeCloudStreamSettings) {
                 val csSetArr = root.optJSONArray("cloudStreamSettings")
                 val csDsArr = root.optJSONArray("cloudStreamDataStore")
                 if ((csSetArr != null && csSetArr.length() > 0) || (csDsArr != null && csDsArr.length() > 0)) {
                     onProgress("⚙️ CloudStream ayarları, kitaplık ve hesaplar geri yükleniyor...")
                     if (csSetArr != null && csSetArr.length() > 0) {
-                        importPrefArray(csDefaultPrefsName(), csSetArr)
+                        csSettingsCount = importPrefArray(getCsDefaultPrefs(), csSetArr)
                     }
                     if (csDsArr != null && csDsArr.length() > 0) {
-                        importPrefArray(CS_DATASTORE_PREFS, csDsArr)
+                        csDataStoreCount = importPrefArray(getCsDataStorePrefs(), csDsArr)
                     }
-                    cloudStreamRestored = true
+                    cloudStreamRestored = (csSettingsCount + csDataStoreCount) > 0
                 }
             }
 
@@ -484,7 +513,10 @@ class HesapSyncEngine(
                 pluginsSkippedExisting = skipped,
                 pluginsFailed = failed,
                 settingsRestored = settingsRestored,
-                cloudStreamRestored = cloudStreamRestored
+                cloudStreamRestored = cloudStreamRestored,
+                csSettingsCount = csSettingsCount,
+                csDataStoreCount = csDataStoreCount,
+                supErenFilesCount = supErenFilesCount
             )
         } catch (t: Throwable) {
             RestoreReport(0, 0, 0, 0, false, "Geri yükleme hatası: ${t.message ?: "bilinmeyen hata"}")
@@ -552,8 +584,8 @@ class HesapSyncEngine(
             fpBuilder.append("off")
         }
 
-        val csSettingsArr = if (prefs.includeCloudStreamSettings) exportPrefArray(csDefaultPrefsName()) else null
-        val csDataStoreArr = if (prefs.includeCloudStreamSettings) exportPrefArray(CS_DATASTORE_PREFS) else null
+        val csSettingsArr = if (prefs.includeCloudStreamSettings) exportPrefArray(getCsDefaultPrefs()) else null
+        val csDataStoreArr = if (prefs.includeCloudStreamSettings) exportPrefArray(getCsDataStorePrefs()) else null
         fpBuilder.append("|cs:")
         if (csSettingsArr != null) appendPrefArrayFingerprint(csSettingsArr, fpBuilder) else fpBuilder.append("off")
         fpBuilder.append("|ds:")
@@ -594,15 +626,34 @@ class HesapSyncEngine(
         return root
     }
 
-    private fun csDefaultPrefsName(): String = "${appContext.packageName}_preferences"
+    private fun getCsDefaultPrefs(): SharedPreferences = try {
+        with(DataStore) { appContext.getDefaultSharedPrefs() }
+    } catch (_: Throwable) {
+        appContext.getSharedPreferences("${appContext.packageName}_preferences", Context.MODE_PRIVATE)
+    }
+
+    private fun getCsDataStorePrefs(): SharedPreferences = try {
+        with(DataStore) { appContext.getSharedPrefs() }
+    } catch (_: Throwable) {
+        appContext.getSharedPreferences(CS_DATASTORE_PREFS, Context.MODE_PRIVATE)
+    }
+
+    private fun normalizeRepoUrl(raw: String): String {
+        var u = raw.trim().lowercase(Locale.ROOT).trimEnd('/')
+        // Unify jsdelivr GitHub mirror URLs with raw.githubusercontent.com so identical repos never duplicate
+        val jsd = Regex("^https?://cdn\\.jsdelivr\\.net/gh/([^/]+)/([^/@]+)@([^/]+)/(.+)$").find(u)
+        if (jsd != null) {
+            u = "https://raw.githubusercontent.com/${jsd.groupValues[1]}/${jsd.groupValues[2]}/${jsd.groupValues[3]}/${jsd.groupValues[4]}"
+        }
+        return u
+    }
 
     private fun isExcludedCsKey(key: String): Boolean {
         val lower = key.lowercase(Locale.ROOT)
         return EXCLUDED_CS_KEY_PARTS.any { lower.contains(it) }
     }
 
-    private fun exportPrefArray(prefName: String): JSONArray {
-        val sp = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+    private fun exportPrefArray(sp: SharedPreferences): JSONArray {
         val entries = sp.all
         val sortedKeys = entries.keys.sorted()
         val arr = JSONArray()
@@ -631,18 +682,19 @@ class HesapSyncEngine(
         return arr
     }
 
-    private fun importPrefArray(prefName: String, arr: JSONArray) {
-        val editor = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit()
+    private fun importPrefArray(sp: SharedPreferences, arr: JSONArray): Int {
+        val editor = sp.edit()
+        var count = 0
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             val k = item.optString("k", "")
             if (k.isBlank() || isExcludedCsKey(k)) continue
             when (item.optString("t")) {
-                "b" -> editor.putBoolean(k, item.optBoolean("v"))
-                "i" -> editor.putInt(k, item.optInt("v"))
-                "l" -> editor.putLong(k, item.optLong("v"))
-                "f" -> editor.putFloat(k, item.optDouble("v").toFloat())
-                "s" -> editor.putString(k, item.optString("v"))
+                "b" -> { editor.putBoolean(k, item.optBoolean("v")); count++ }
+                "i" -> { editor.putInt(k, item.optInt("v")); count++ }
+                "l" -> { editor.putLong(k, item.optLong("v")); count++ }
+                "f" -> { editor.putFloat(k, item.optDouble("v").toFloat()); count++ }
+                "s" -> { editor.putString(k, item.optString("v")); count++ }
                 "ss" -> {
                     val setArr = item.optJSONArray("v")
                     val set = LinkedHashSet<String>()
@@ -652,10 +704,12 @@ class HesapSyncEngine(
                         }
                     }
                     editor.putStringSet(k, set)
+                    count++
                 }
             }
         }
-        editor.apply()
+        editor.commit()
+        return count
     }
 
     private fun appendPrefArrayFingerprint(arr: JSONArray, sb: StringBuilder) {
@@ -721,7 +775,8 @@ class HesapSyncEngine(
         return all
     }
 
-    private fun importSupErenSettings(all: JSONObject) {
+    private fun importSupErenSettings(all: JSONObject): Int {
+        var restoredFiles = 0
         val prefNames = all.keys()
         while (prefNames.hasNext()) {
             val prefName = prefNames.next()
@@ -729,20 +784,25 @@ class HesapSyncEngine(
             val fileObj = all.optJSONObject(prefName) ?: continue
             val editor = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit()
             val keys = fileObj.keys()
+            var fileHasKeys = false
             while (keys.hasNext()) {
                 val k = keys.next()
                 if (k in SKIPPED_DEVICE_KEYS) continue
                 val typed = fileObj.optJSONObject(k) ?: continue
                 when (typed.optString("t")) {
-                    "b" -> editor.putBoolean(k, typed.optBoolean("v"))
-                    "i" -> editor.putInt(k, typed.optInt("v"))
-                    "l" -> editor.putLong(k, typed.optLong("v"))
-                    "f" -> editor.putFloat(k, typed.optDouble("v").toFloat())
-                    "s" -> editor.putString(k, typed.optString("v"))
+                    "b" -> { editor.putBoolean(k, typed.optBoolean("v")); fileHasKeys = true }
+                    "i" -> { editor.putInt(k, typed.optInt("v")); fileHasKeys = true }
+                    "l" -> { editor.putLong(k, typed.optLong("v")); fileHasKeys = true }
+                    "f" -> { editor.putFloat(k, typed.optDouble("v").toFloat()); fileHasKeys = true }
+                    "s" -> { editor.putString(k, typed.optString("v")); fileHasKeys = true }
                 }
             }
-            editor.apply()
+            if (fileHasKeys) {
+                editor.commit()
+                restoredFiles++
+            }
         }
+        return restoredFiles
     }
 
     private fun propagateCredentialsToSupErenPlugins() {

@@ -19,6 +19,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
@@ -45,10 +46,13 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hostParent: ViewGroup? = null
     private var overlayRoot: FrameLayout? = null
+    private var controlsRowRef: LinearLayout? = null
     private var pickerBar: LinearLayout? = null
     private var triggerBtn: TextView? = null
     private var isTvDevice: Boolean = false
     private var hidePickerRunnable: Runnable? = null
+    private var globalLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var lastSyncedTriggerVisible: Boolean? = null
 
     // TV Window.Callback long-press DPAD_UP hook state
     private var hookedWindowRef: WeakReference<Window>? = null
@@ -211,8 +215,19 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         container.addView(root)
         hostParent = container
         overlayRoot = root
+        controlsRowRef = controlsRow
         pickerBar = bar
         triggerBtn = trigger
+        lastSyncedTriggerVisible = null
+
+        val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
+            syncTriggerWithPlayerControls()
+        }
+        globalLayoutListener = layoutListener
+        try {
+            container.viewTreeObserver?.addOnGlobalLayoutListener(layoutListener)
+        } catch (_: Throwable) {
+        }
 
         if (isTvDevice) {
             findActivity(ctx)?.window?.let { installWindowKeyHook(it) }
@@ -409,6 +424,8 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             }
         }
 
+        if (controlsRowRef?.visibility != View.VISIBLE) return
+
         // Find rightmost currently-visible button in CloudStream's bottom player bar
         var rightmostBottomBtn: View? = null
         for (idName in BOTTOM_BAR_RIGHT_CANDIDATES) {
@@ -456,14 +473,46 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         savedNextFocusRight.clear()
     }
 
+    private fun isCloudStreamControlsVisible(parent: ViewGroup): Boolean {
+        val ctx = parent.context
+        val pkg = ctx.packageName
+        for (idName in PLAYER_CONTROLS_INDICATOR_IDS) {
+            val id = ctx.resources.getIdentifier(idName, "id", pkg)
+            if (id == 0) continue
+            val v = parent.findViewById<View>(id) ?: continue
+            return v.visibility == View.VISIBLE && v.alpha > 0.05f
+        }
+        return true
+    }
+
+    private fun syncTriggerWithPlayerControls() {
+        val parent = hostParent ?: return
+        val row = controlsRowRef ?: return
+        val inRoom = roomManager.isInRoom()
+        if (!inRoom) {
+            if (row.visibility != View.GONE) row.visibility = View.GONE
+            lastSyncedTriggerVisible = false
+            return
+        }
+        val pickerOpen = pickerBar?.visibility == View.VISIBLE
+        val shouldShow = pickerOpen || isCloudStreamControlsVisible(parent)
+        if (lastSyncedTriggerVisible == shouldShow) return
+        lastSyncedTriggerVisible = shouldShow
+        row.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        if (shouldShow && isTvDevice) {
+            refreshTvFocusBridge(true)
+        }
+    }
+
     fun updateVisibility() {
         val inRoom = roomManager.isInRoom()
-        val visible = if (inRoom) View.VISIBLE else View.GONE
-        overlayRoot?.visibility = visible
-        refreshTvFocusBridge(inRoom)
+        // Keep root visible while in room so incoming floating reaction bubbles always render even when controls hide!
+        overlayRoot?.visibility = if (inRoom) View.VISIBLE else View.GONE
         if (!inRoom) {
             hidePicker(restoreFocus = false)
         }
+        syncTriggerWithPlayerControls()
+        refreshTvFocusBridge(inRoom)
     }
 
     fun detach() {
@@ -472,6 +521,16 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         uninstallWindowKeyHook()
 
         val parent = hostParent
+        val listener = globalLayoutListener
+        if (parent != null && listener != null) {
+            try {
+                parent.viewTreeObserver?.removeOnGlobalLayoutListener(listener)
+            } catch (_: Throwable) {
+            }
+        }
+        globalLayoutListener = null
+        lastSyncedTriggerVisible = null
+
         if (parent != null) {
             restoreSavedFocusBridge(parent)
         }
@@ -484,6 +543,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             }
         }
         overlayRoot = null
+        controlsRowRef = null
         hostParent = null
         pickerBar = null
         triggerBtn = null
@@ -580,6 +640,8 @@ class EmojiOverlay(private val roomManager: RoomManager) {
     fun showPicker() {
         val bar = pickerBar ?: return
         overlayRoot?.bringToFront()
+        controlsRowRef?.visibility = View.VISIBLE
+        lastSyncedTriggerVisible = true
         bar.visibility = View.VISIBLE
         bar.post { bar.getChildAt(0)?.requestFocus() }
         resetHideTimer()
@@ -590,7 +652,9 @@ class EmojiOverlay(private val roomManager: RoomManager) {
         hidePickerRunnable = null
         val wasVisible = pickerBar?.visibility == View.VISIBLE
         pickerBar?.visibility = View.GONE
-        if (wasVisible && restoreFocus) {
+        lastSyncedTriggerVisible = null
+        syncTriggerWithPlayerControls()
+        if (wasVisible && restoreFocus && controlsRowRef?.visibility == View.VISIBLE) {
             triggerBtn?.requestFocus()
         }
     }
@@ -628,6 +692,11 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             "\uD83D\uDE2D", // 😭
             "\uD83E\uDD2C", // 🤬
             "\uD83E\uDD2F"  // 🤯
+        )
+        private val PLAYER_CONTROLS_INDICATOR_IDS = listOf(
+            "player_video_bar",
+            "shadow_overlay",
+            "player_top_holder"
         )
         private val BOTTOM_BAR_RIGHT_CANDIDATES = listOf(
             "player_skip_episode",

@@ -1,7 +1,7 @@
 import java.util.Base64
 import java.util.Properties
 
-version = 18
+version = 19
 
 val localProps = Properties().apply {
     val file = rootProject.file("local.properties")

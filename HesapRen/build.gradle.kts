@@ -1,4 +1,4 @@
-version = 1
+version = 2
 
 cloudstream {
     description = "Hesap.Ren - CloudStream hesabınız: cihazınızdaki tüm depoları, aktif tüm eklentileri ve SupEren ayarlarını buluta yedekler; sıfırlanmış veya yeni bir TV/Tablette giriş yaptığınızda hepsini tek tuşla indirip kurar. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."

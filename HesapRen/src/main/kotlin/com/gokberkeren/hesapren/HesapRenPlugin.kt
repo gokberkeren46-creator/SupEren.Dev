@@ -2,22 +2,39 @@ package com.gokberkeren.hesapren
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.widget.Toast
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 @CloudstreamPlugin
 class HesapRenPlugin : Plugin() {
 
     private var prefsRef: HesapPrefs? = null
     private var engineRef: HesapSyncEngine? = null
+    private var scope: CoroutineScope? = null
+    private var autoJob: Job? = null
 
     override fun load(context: Context) {
-        val prefs = HesapPrefs(context)
-        val engine = HesapSyncEngine(context, prefs)
+        val appContext = context.applicationContext
+        val prefs = HesapPrefs(appContext)
+        val engine = HesapSyncEngine(appContext, prefs)
+        val pluginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         prefsRef = prefs
         engineRef = engine
+        scope = pluginScope
 
         openSettings = { ctx ->
             val act = (ctx as? Activity) ?: try {
@@ -30,10 +47,37 @@ class HesapRenPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Hesap.Ren v1 loaded")
+        // Run once per CloudStream app launch if enabled & configured
+        if (prefs.autoBackupOnStart && prefs.isConfigured() && ranThisSession.compareAndSet(false, true)) {
+            autoJob = pluginScope.launch {
+                // Wait for CloudStream to finish loading all plugins before reading plugin list
+                delay(10_000L)
+                if (!prefs.autoBackupOnStart || !prefs.isConfigured()) return@launch
+                val slot = prefs.profileSlot
+                val outcome = engine.autoBackupIfNeeded(slot)
+                Log.i(TAG, "Auto-backup (${slot.label}): uploaded=${outcome.uploaded}, reason=${outcome.reason}")
+                if (outcome.uploaded) {
+                    Handler(Looper.getMainLooper()).post {
+                        try {
+                            Toast.makeText(
+                                appContext,
+                                "☁️ Hesap.Ren (${slot.label}) yedeği güncellendi (${outcome.repoCount} depo, ${outcome.pluginCount} eklenti)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+        }
+
+        Log.i(TAG, "Hesap.Ren v2 loaded (autoBackup=${prefs.autoBackupOnStart})")
     }
 
     override fun beforeUnload() {
+        autoJob?.cancel()
+        autoJob = null
+        scope?.cancel()
+        scope = null
         prefsRef = null
         engineRef = null
         Log.i(TAG, "Hesap.Ren unloaded")
@@ -41,5 +85,6 @@ class HesapRenPlugin : Plugin() {
 
     companion object {
         private const val TAG = "HesapRen"
+        private val ranThisSession = AtomicBoolean(false)
     }
 }

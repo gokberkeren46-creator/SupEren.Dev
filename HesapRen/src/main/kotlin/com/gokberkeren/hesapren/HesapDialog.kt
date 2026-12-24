@@ -120,6 +120,27 @@ object HesapDialog {
         credRow.addView(etPin)
         card.addView(credRow)
 
+        // Auto-backup on startup toggle (default OFF on fresh devices)
+        var autoBackup = prefs.autoBackupOnStart
+        val btnAutoToggle = makeChip(activity, "", autoBackup, d) {}
+        fun refreshAutoToggle() {
+            btnAutoToggle.text = if (autoBackup) {
+                "Açılışta Otomatik Yedekleme (Değişiklik Varsa): Açık ✓"
+            } else {
+                "Açılışta Otomatik Yedekleme: Kapalı (Yeni Cihaz Korumalı)"
+            }
+            btnAutoToggle.background = chipBg(autoBackup, d)
+        }
+        btnAutoToggle.setOnClickListener {
+            autoBackup = !autoBackup
+            prefs.autoBackupOnStart = autoBackup
+            refreshAutoToggle()
+        }
+        refreshAutoToggle()
+        card.addView(btnAutoToggle, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+
         // Settings backup toggle
         var includeSettings = prefs.includeSupErenSettings
         val btnSettingsToggle = makeChip(activity, "", includeSettings, d) {}
@@ -139,7 +160,7 @@ object HesapDialog {
         refreshSettingsToggle()
         card.addView(btnSettingsToggle, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) })
+        ).apply { topMargin = dp(8) })
 
         // Cloud profile info card
         val tvCloudInfo = TextView(activity).apply {
@@ -173,6 +194,7 @@ object HesapDialog {
             prefs.profilePin = etPin.text?.toString().orEmpty()
             prefs.profileSlot = selectedSlot
             prefs.includeSupErenSettings = includeSettings
+            prefs.autoBackupOnStart = autoBackup
         }
 
         fun refreshCloudSummary() {
@@ -184,14 +206,17 @@ object HesapDialog {
             tvCloudInfo.text = "☁️ '${selectedSlot.label}' profili buluttan kontrol ediliyor..."
             uiScope.launch {
                 val sum = engine.inspectCloudProfile(selectedSlot)
+                val autoLine = prefs.lastAutoBackupStatus.takeIf { it.isNotBlank() }
+                    ?.let { "\nOtomatik kontrol: $it" } ?: ""
                 tvCloudInfo.text = when {
-                    sum.error != null -> "⚠️ ${sum.error}"
-                    !sum.exists -> "📭 '${selectedSlot.label}' profilinde henüz yedek yok. Önce 'Bu Cihazı Yedekle' butonuna basabilirsiniz."
+                    sum.error != null -> "⚠️ ${sum.error}$autoLine"
+                    !sum.exists -> "📭 '${selectedSlot.label}' profilinde henüz yedek yok. Önce 'Bu Cihazı Yedekle' butonuna basabilirsiniz.$autoLine"
                     else -> {
                         val settingsTxt = if (sum.hasSettings) " • SupEren ayarları dahil" else ""
                         val meta = listOf(sum.deviceLabel, sum.updatedAtText).filter { it.isNotBlank() }.joinToString(" • ")
                         "☁️ '${selectedSlot.label}' Bulut Yedeği Hazır:\n${sum.repoCount} depo • ${sum.pluginCount} eklenti$settingsTxt" +
-                            if (meta.isNotBlank()) "\nSon yedek: $meta" else ""
+                            (if (meta.isNotBlank()) "\nSon yedek: $meta" else "") +
+                            autoLine
                     }
                 }
             }

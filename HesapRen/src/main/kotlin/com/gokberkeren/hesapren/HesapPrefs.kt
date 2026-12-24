@@ -7,13 +7,13 @@ import android.os.Build
 import java.util.Locale
 
 enum class ProfileSlot(val id: String, val label: String) {
-    SHARED("ortak", "Ortak"),
-    TV("tv", "TV"),
-    TABLET("tablet", "Tablet");
+    PHONE("telefon", "Telefon"),
+    TABLET("tablet", "Tablet"),
+    TV("tv", "TV");
 
     companion object {
-        fun fromId(id: String?): ProfileSlot =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: SHARED
+        fun fromId(id: String?, fallback: ProfileSlot = TABLET): ProfileSlot =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: fallback
     }
 }
 
@@ -56,18 +56,42 @@ class HesapPrefs(context: Context) {
         set(value) = sp.edit().putString(KEY_PIN, value.trim()).apply()
 
     var profileSlot: ProfileSlot
-        get() = ProfileSlot.fromId(sp.getString(KEY_SLOT, ProfileSlot.SHARED.id))
+        get() = ProfileSlot.fromId(sp.getString(KEY_SLOT, null), defaultSlotForDevice())
         set(value) = sp.edit().putString(KEY_SLOT, value.id).apply()
 
     var includeSupErenSettings: Boolean
         get() = sp.getBoolean(KEY_INCLUDE_SETTINGS, true)
         set(value) = sp.edit().putBoolean(KEY_INCLUDE_SETTINGS, value).apply()
 
-    fun deviceLabel(): String {
+    // Default OFF on fresh/reset devices so a blank device never overwrites cloud backup!
+    var autoBackupOnStart: Boolean
+        get() = sp.getBoolean(KEY_AUTO_BACKUP, false)
+        set(value) = sp.edit().putBoolean(KEY_AUTO_BACKUP, value).apply()
+
+    var lastAutoBackupStatus: String
+        get() = sp.getString(KEY_LAST_AUTO_STATUS, "")?.trim().orEmpty()
+        set(value) = sp.edit().putString(KEY_LAST_AUTO_STATUS, value.trim()).apply()
+
+    fun getLastBackupHash(slot: ProfileSlot): String =
+        sp.getString("${KEY_LAST_HASH_PREFIX}${slot.id}", "")?.trim().orEmpty()
+
+    fun setLastBackupHash(slot: ProfileSlot, hash: String) {
+        sp.edit().putString("${KEY_LAST_HASH_PREFIX}${slot.id}", hash.trim()).apply()
+    }
+
+    fun defaultSlotForDevice(): ProfileSlot {
         val uiMode = appContext.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        val isTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return ProfileSlot.TV
+        }
+        val sw = appContext.resources.configuration.smallestScreenWidthDp
+        return if (sw >= 600) ProfileSlot.TABLET else ProfileSlot.PHONE
+    }
+
+    fun deviceLabel(): String {
+        val kind = defaultSlotForDevice().label
         val model = Build.MODEL?.take(16)?.trim().orEmpty()
-        return if (isTv) "TV ($model)".trim() else "Tablet/Mobil ($model)".trim()
+        return if (model.isNotEmpty()) "$kind ($model)" else kind
     }
 
     fun isShortCodeMatched(): Boolean = FirebaseVault.tryResolve(serverInput) != null
@@ -94,6 +118,9 @@ class HesapPrefs(context: Context) {
         private const val KEY_PIN = "profile_pin"
         private const val KEY_SLOT = "profile_slot"
         private const val KEY_INCLUDE_SETTINGS = "include_settings"
+        private const val KEY_AUTO_BACKUP = "auto_backup_on_start"
+        private const val KEY_LAST_AUTO_STATUS = "last_auto_backup_status"
+        private const val KEY_LAST_HASH_PREFIX = "last_backup_hash_"
         private val PIN_REGEX = Regex("^\\d{6}$")
     }
 }

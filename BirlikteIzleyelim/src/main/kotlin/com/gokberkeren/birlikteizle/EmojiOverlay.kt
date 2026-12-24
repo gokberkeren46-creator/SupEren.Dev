@@ -128,16 +128,16 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             bar.addView(btn)
         }
 
-        // Top-right controls row `[ picker bar ] [ 😊 trigger ]` on BOTH TV and Tablet/Phone
+        // Bottom-right controls row `[ picker bar ] [ 😊 trigger ]` above seekbar on BOTH TV and Tablet/Phone
         val controlsRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
+                Gravity.BOTTOM or Gravity.END
             ).apply {
-                topMargin = dp(if (isTvDevice) 22 else 18)
+                bottomMargin = dp(if (isTvDevice) 78 else 72)
                 marginEnd = dp(if (isTvDevice) 24 else 18)
             }
         }
@@ -246,7 +246,7 @@ class EmojiOverlay(private val roomManager: RoomManager) {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END
         ).apply {
-            bottomMargin = dp(64)
+            bottomMargin = dp(126)
             marginEnd = jitterEnd
         }
         root.addView(bubble, lp)

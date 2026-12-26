@@ -183,7 +183,11 @@ class MediaCatalogScanner(
         return ext in SUB_EXTS
     }
 
-    suspend fun getCatalog(forceRefresh: Boolean = false, enrichBatch: Boolean = true): List<PersonalCatalogItem> = withContext(Dispatchers.IO) {
+    suspend fun getCatalog(
+        forceRefresh: Boolean = false,
+        enrichBatch: Boolean = true,
+        allowStale: Boolean = true
+    ): List<PersonalCatalogItem> = withContext(Dispatchers.IO) {
         if (!prefs.isConfigured()) return@withContext emptyList()
 
         val allowedExts = prefs.allVideoExtensions()
@@ -212,11 +216,16 @@ class MediaCatalogScanner(
             }
 
             if (hitItems != null) {
-                // Stale-while-revalidate: return instantly (<50ms) and refresh silently in background!
-                if (hitAgeMs >= CACHE_TTL_MS) {
-                    triggerBackgroundRefresh(sig, allowedExts)
+                if (hitAgeMs < CACHE_TTL_MS) {
+                    return@withContext hitItems!!
                 }
-                return@withContext hitItems!!
+                if (allowStale) {
+                    triggerBackgroundRefresh(sig, allowedExts)
+                    return@withContext hitItems!!
+                }
+                // allowStale == false (Home screen with expired cache): do a fast fresh scan (~2s) so new Drive additions appear immediately!
+                val fresh = fetchAndStoreCatalog(sig, allowedExts, enrichBatch)
+                return@withContext if (fresh.isNotEmpty()) fresh else hitItems!!
             }
         }
 
@@ -259,10 +268,12 @@ class MediaCatalogScanner(
         }
 
         if (enrichBatch && prefs.tmdbEnrichEnabled && items.isNotEmpty()) {
-            coroutineScope {
-                items.take(40).map { item ->
-                    async {
-                        if (item.posterUrl.isNullOrBlank()) {
+            // Enrich ALL items missing a poster (not capped at 40) in parallel chunks of 8
+            val missing = items.filter { it.posterUrl.isNullOrBlank() }
+            for (chunk in missing.chunked(8)) {
+                coroutineScope {
+                    chunk.map { item ->
+                        async {
                             val info = enricher.enrich(
                                 cleanTitle = item.cleanTitle,
                                 yearHint = item.yearHint,
@@ -274,8 +285,8 @@ class MediaCatalogScanner(
                                 if (item.plot.isNullOrBlank()) item.plot = info.overview
                             }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
             }
         }
 
@@ -533,9 +544,21 @@ class MediaCatalogScanner(
     }
 
     // =========================================================================
-    // 2) APPS SCRIPT BRIDGE OR CUSTOM JSON CATALOG
+    // 2) APPS SCRIPT BRIDGE (FAST PARALLEL DRIVE API v3) OR CUSTOM JSON CATALOG
     // =========================================================================
-    private fun scanJsonOrAppsScript(allowedExts: Set<String>): List<PersonalCatalogItem> {
+    private suspend fun scanJsonOrAppsScript(allowedExts: Set<String>): List<PersonalCatalogItem> {
+        // Fast path (~2s for 500+ files): fetch OAuth token via `mode=token` and list Drive folders in parallel via Drive API v3!
+        val vaultRootId = prefs.resolvedRootFolderId()
+        if (!vaultRootId.isNullOrBlank()) {
+            val token = getFreshBridgeToken()
+            if (!token.isNullOrBlank()) {
+                val fastRaw = scanDriveOAuthParallel(vaultRootId, token, allowedExts)
+                if (fastRaw.isNotEmpty()) {
+                    return groupRawFilesIntoCatalog(fastRaw, allowedExts)
+                }
+            }
+        }
+
         val headers = buildAuthHeadersMap()
         val body = httpGet(prefs.resolvedServerUrl(), headers) ?: return emptyList()
         val trimmed = body.trim()
@@ -580,6 +603,71 @@ class MediaCatalogScanner(
             return parseExplicitJsonCatalogArray(arr, headers)
         }
         return emptyList()
+    }
+
+    private suspend fun scanDriveOAuthParallel(
+        rootFolderId: String,
+        bearerToken: String,
+        allowedExts: Set<String>
+    ): List<RawDiscoveredFile> {
+        val authHeaders = mapOf("Authorization" to "Bearer $bearerToken")
+        return scanDriveOAuthFolder(rootFolderId, parentPath = "", depth = 0, allowedExts = allowedExts, authHeaders = authHeaders)
+    }
+
+    private suspend fun scanDriveOAuthFolder(
+        folderId: String,
+        parentPath: String,
+        depth: Int,
+        allowedExts: Set<String>,
+        authHeaders: Map<String, String>
+    ): List<RawDiscoveredFile> {
+        if (depth > 4) return emptyList()
+        val filesHere = ArrayList<RawDiscoveredFile>()
+        val subFolders = ArrayList<Pair<String, String>>() // id to relPath
+
+        val q = URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
+        var pageToken: String? = null
+        var pageGuard = 0
+        do {
+            val ptParam = if (!pageToken.isNullOrBlank()) "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}" else ""
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=nextPageToken,files(id,name,mimeType)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true$ptParam"
+            val body = httpGet(url, authHeaders) ?: break
+            val root = try { JSONObject(body) } catch (_: Throwable) { break }
+            val arr = root.optJSONArray("files") ?: break
+            for (i in 0 until arr.length()) {
+                val f = arr.optJSONObject(i) ?: continue
+                val id = f.optString("id", "")
+                val name = f.optString("name", "")
+                val mime = f.optString("mimeType", "")
+                if (id.isBlank() || name.isBlank()) continue
+                val relPath = if (parentPath.isEmpty()) name else "$parentPath/$name"
+                if (mime == "application/vnd.google-apps.folder") {
+                    subFolders.add(id to relPath)
+                } else if (isVideoFile(name, allowedExts) || isSubtitleFile(name)) {
+                    val streamUrl = "https://www.googleapis.com/drive/v3/files/$id?alt=media&acknowledgeAbuse=true"
+                    filesHere.add(RawDiscoveredFile(name = name, path = relPath, url = streamUrl, headers = authHeaders))
+                }
+            }
+            pageToken = root.optString("nextPageToken", "").takeIf { it.isNotBlank() }
+            pageGuard++
+        } while (pageToken != null && pageGuard < 10)
+
+        if (subFolders.isEmpty()) return filesHere
+
+        val childFiles = ArrayList<RawDiscoveredFile>()
+        // Traverse subfolders in parallel chunks of 6 for blazing fast ~2s full-archive indexing
+        for (chunk in subFolders.chunked(6)) {
+            val part = coroutineScope {
+                chunk.map { (subId, subPath) ->
+                    async(Dispatchers.IO) {
+                        scanDriveOAuthFolder(subId, subPath, depth + 1, allowedExts, authHeaders)
+                    }
+                }.awaitAll()
+            }
+            for (list in part) childFiles.addAll(list)
+        }
+        filesHere.addAll(childFiles)
+        return filesHere
     }
 
     private fun parseExplicitJsonCatalogArray(arr: JSONArray, defaultHeaders: Map<String, String>): List<PersonalCatalogItem> {

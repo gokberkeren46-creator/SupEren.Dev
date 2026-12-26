@@ -72,6 +72,8 @@ class KendiSunucumPrefs(context: Context) {
 
     fun isShortCodeMatched(): Boolean = ShortCodeVault.tryResolve(serverUrl) != null
 
+    fun resolvedRootFolderId(): String? = ShortCodeVault.tryResolveRootFolderId(serverUrl)
+
     fun allVideoExtensions(): Set<String> {
         val custom = customVideoExtensions
             .split(',', ';', ' ')

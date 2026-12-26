@@ -10,21 +10,21 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Cryptographic short-code resolver (AES-256-CBC + HMAC-SHA256 EtM).
- * Neither the short code nor the target URL exists in plaintext in the repository.
+ * Neither the short code, target bridge URL, nor Drive root folder ID exists in plaintext in the repository.
  */
 object ShortCodeVault {
 
-    private const val SALT = "SupEren.DepoRen.Vault.v3"
+    private const val SALT = "SupEren.DepoRen.Vault.v4"
     private const val KDF_ROUNDS = 4096
-    private const val IV_B64 = "wj+IGVrnQQ2bZC7wcxq1TA=="
+    private const val IV_B64 = "BoGI31svDXo4aABCJkA2zg=="
     private const val CIPHER_B64 =
-        "aHun5dtWz0P2ciLUEOVDaKCX9ComwrB/sPNCj59NzmO8rNfhIx5to5cyGQI3fSgJWA+7AeqnNAm+utXeBv7drrRBrMrjqoJIRrDM9LtxHITOdbsYJ34NO4fQmy1GOu/SmL1LQddGDWZ+k5IsvkEooSYIK9PNzCirRlzUAX2ptnaZvzwXSG1Pn9WbNZZDE3wu"
-    private const val TAG_B64 = "1iq43bugdNlJ7LVr0A/BlbrIzRP2/k/AVzb2yDzsX14="
+        "0ece/hS1Pgja2Unz9oINWAQ2owWHR6dxHbXOIvQv4wqMfEBfERgvq+AYm22/gpzPVmj7LrskEKwqoXQa95lqgjzbJOqzOAxNCo5SzhD9mIWtWZ/Jyu6RhlKQiUppO9gf/C6oYZvMiHBgYHk4tXo3pNja87DSs4rxo4qGiaUOBlQ3M1Pkw6XR1MPIp5dtd8nOckrRny/fIljquwbW1VOheHTFxJ6PyIfyio1R6HnOY9s="
+    private const val TAG_B64 = "nwJUCA5kooC7L7nUwrcMuVEXnpg/VFMezKEgiywM0mo="
 
     private val memo = ConcurrentHashMap<String, String>()
     private const val MISS_SENTINEL = "__MISS__"
 
-    fun tryResolve(rawInput: String?): String? {
+    private fun decryptRaw(rawInput: String?): String? {
         val code = rawInput?.trim().orEmpty()
         if (code.length !in 3..16 || code.startsWith("http", ignoreCase = true)) return null
 
@@ -67,4 +67,10 @@ object ShortCodeVault {
         memo[code] = decrypted ?: MISS_SENTINEL
         return decrypted
     }
+
+    fun tryResolve(rawInput: String?): String? =
+        decryptRaw(rawInput)?.substringBefore('|')?.takeIf { it.startsWith("https://") }
+
+    fun tryResolveRootFolderId(rawInput: String?): String? =
+        decryptRaw(rawInput)?.substringAfter('|', "")?.trim()?.takeIf { it.length >= 15 }
 }

@@ -59,11 +59,11 @@ class KendiSunucumProvider(
         }
 
         val now = System.currentTimeMillis()
-        // If user pulls-to-refresh on Home screen (second call within 45s), force fresh Drive scan!
+        // Always allow fresh fast scan (~2s via Drive API v3) on Home page when cache is stale (>2 min) or on pull-to-refresh
         val isPullToRefresh = (now - lastMainPageCallAtMs) in 1_500L..45_000L
         lastMainPageCallAtMs = now
 
-        val catalog = scanner.getCatalog(forceRefresh = isPullToRefresh)
+        val catalog = scanner.getCatalog(forceRefresh = isPullToRefresh, allowStale = false)
         if (catalog.isEmpty()) {
             val emptyCard = newMovieSearchResponse(
                 name = "⚠️ İçerik Bulunamadı (Ayarları veya Klasörü Kontrol Edin)",

@@ -39,7 +39,8 @@ data class AutoBackupOutcome(
     val reason: String,
     val deviceName: String = "",
     val repoCount: Int = 0,
-    val pluginCount: Int = 0
+    val pluginCount: Int = 0,
+    val changedSummary: String = ""
 )
 
 data class RestoreReport(
@@ -61,7 +62,8 @@ private data class LocalSnapshot(
     val settingsObj: JSONObject?,
     val csSettingsArr: JSONArray?,
     val csDataStoreArr: JSONArray?,
-    val contentHash: String
+    val contentHash: String,
+    val sectionHashesJson: String
 )
 
 class HesapSyncEngine(
@@ -237,6 +239,7 @@ class HesapSyncEngine(
             if (cloud != null) {
                 if (cloud.contentHash.isNotEmpty() && cloud.contentHash == snapshot.contentHash) {
                     prefs.setLastBackupHash(deviceKey, snapshot.contentHash)
+                    prefs.setLastSectionHashes(deviceKey, snapshot.sectionHashesJson)
                     val msg = "Bulutla aynı ($timeTag) • Güncel"
                     prefs.lastAutoBackupStatus = msg
                     return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
@@ -248,6 +251,8 @@ class HesapSyncEngine(
                     return@withContext AutoBackupOutcome(false, msg, displayName, localRepos, localPlugins)
                 }
             }
+
+            val diffSummary = computeChangedSectionsLabel(prefs.getLastSectionHashes(deviceKey), snapshot.sectionHashesJson)
 
             val fullSnapshot = buildLocalSnapshot(fetchRepoCatalog = true)
             val nowMs = System.currentTimeMillis()
@@ -268,9 +273,11 @@ class HesapSyncEngine(
             }
 
             prefs.setLastBackupHash(deviceKey, snapshot.contentHash)
-            val msg = "Güncellendi ($timeTag): $localRepos depo, $localPlugins eklenti"
+            prefs.setLastSectionHashes(deviceKey, snapshot.sectionHashesJson)
+            val diffTag = if (diffSummary.isNotBlank()) " [$diffSummary]" else ""
+            val msg = "Güncellendi ($timeTag)$diffTag: $localRepos depo, $localPlugins eklenti"
             prefs.lastAutoBackupStatus = msg
-            AutoBackupOutcome(true, msg, displayName, localRepos, localPlugins)
+            AutoBackupOutcome(true, msg, displayName, localRepos, localPlugins, diffSummary)
         } catch (t: Throwable) {
             val msg = "Otomatik yedek hatası ($timeTag): ${t.message ?: "çevrimdışı"}"
             prefs.lastAutoBackupStatus = msg
@@ -289,7 +296,8 @@ class HesapSyncEngine(
 
         try {
             onProgress("📦 Depolar ve aktif eklentiler okunuyor...")
-            val fastHash = buildLocalSnapshot(fetchRepoCatalog = false).contentHash
+            val fastSnap = buildLocalSnapshot(fetchRepoCatalog = false)
+            val fastHash = fastSnap.contentHash
             val fullSnapshot = buildLocalSnapshot(fetchRepoCatalog = true)
 
             if (prefs.includeSupErenSettings || prefs.includeCloudStreamSettings) {
@@ -313,6 +321,7 @@ class HesapSyncEngine(
             }
 
             prefs.setLastBackupHash(deviceKey, fastHash)
+            prefs.setLastSectionHashes(deviceKey, fastSnap.sectionHashesJson)
             val dateStr = SimpleDateFormat("d MMM HH:mm", Locale("tr", "TR")).format(Date(nowMs))
             Result.success(
                 CloudDeviceSummary(
@@ -545,7 +554,7 @@ class HesapSyncEngine(
         }
 
         val reposArr = JSONArray()
-        val fpBuilder = StringBuilder("v3|repos:")
+        val reposFp = StringBuilder()
         for (r in repos) {
             val ro = JSONObject()
             ro.put("name", r.name)
@@ -553,11 +562,11 @@ class HesapSyncEngine(
             if (!r.iconUrl.isNullOrBlank()) ro.put("iconUrl", r.iconUrl)
             if (!r.description.isNullOrBlank()) ro.put("description", r.description)
             reposArr.put(ro)
-            fpBuilder.append(r.url.trim().lowercase(Locale.ROOT)).append(';')
+            reposFp.append(r.url.trim().lowercase(Locale.ROOT)).append(';')
         }
 
-        fpBuilder.append("|plugins:")
         val pluginsArr = JSONArray()
+        val pluginsFp = StringBuilder()
         val seenPlugins = HashSet<String>()
         for (p in installedPlugins) {
             val nameKey = p.internalName.lowercase(Locale.ROOT)
@@ -574,23 +583,32 @@ class HesapSyncEngine(
             po.put("version", p.version)
             pluginsArr.put(po)
 
-            fpBuilder.append(nameKey).append(':').append(p.version).append(';')
+            pluginsFp.append(nameKey).append(':').append(p.version).append(';')
         }
 
         val settingsObj = if (prefs.includeSupErenSettings) exportSupErenSettings() else null
-        fpBuilder.append("|settings:")
+        val supErenFp = StringBuilder()
         if (settingsObj != null) {
-            appendCanonicalSettingsFingerprint(settingsObj, fpBuilder)
+            appendCanonicalSettingsFingerprint(settingsObj, supErenFp)
         } else {
-            fpBuilder.append("off")
+            supErenFp.append("off")
         }
 
         val csSettingsArr = if (prefs.includeCloudStreamSettings) exportPrefArray(getCsDefaultPrefs()) else null
         val csDataStoreArr = if (prefs.includeCloudStreamSettings) exportPrefArray(getCsDataStorePrefs()) else null
-        fpBuilder.append("|cs:")
-        if (csSettingsArr != null) appendPrefArrayFingerprint(csSettingsArr, fpBuilder, isDataStore = false) else fpBuilder.append("off")
-        fpBuilder.append("|ds:")
-        if (csDataStoreArr != null) appendPrefArrayFingerprint(csDataStoreArr, fpBuilder, isDataStore = true) else fpBuilder.append("off")
+        val csSetFp = StringBuilder()
+        if (csSettingsArr != null) appendPrefArrayFingerprint(csSettingsArr, csSetFp, isDataStore = false) else csSetFp.append("off")
+        val csLibFp = StringBuilder()
+        if (csDataStoreArr != null) appendPrefArrayFingerprint(csDataStoreArr, csLibFp, isDataStore = true) else csLibFp.append("off")
+
+        val secObj = JSONObject().apply {
+            put("repos", sha256Hex(reposFp.toString()).take(16))
+            put("plugins", sha256Hex(pluginsFp.toString()).take(16))
+            put("supEren", sha256Hex(supErenFp.toString()).take(16))
+            put("csSettings", sha256Hex(csSetFp.toString()).take(16))
+            put("csLibrary", sha256Hex(csLibFp.toString()).take(16))
+        }
+        val combinedHash = sha256Hex("v10|${secObj.optString("repos")}|${secObj.optString("plugins")}|${secObj.optString("supEren")}|${secObj.optString("csSettings")}|${secObj.optString("csLibrary")}")
 
         return LocalSnapshot(
             reposArr = reposArr,
@@ -598,7 +616,8 @@ class HesapSyncEngine(
             settingsObj = settingsObj,
             csSettingsArr = csSettingsArr,
             csDataStoreArr = csDataStoreArr,
-            contentHash = sha256Hex(fpBuilder.toString())
+            contentHash = combinedHash,
+            sectionHashesJson = secObj.toString()
         )
     }
 
@@ -713,26 +732,46 @@ class HesapSyncEngine(
         return count
     }
 
+    private fun computeChangedSectionsLabel(prevJson: String, nextJson: String): String {
+        if (prevJson.isBlank()) return "ilk kayıt"
+        return try {
+            val prev = JSONObject(prevJson)
+            val next = JSONObject(nextJson)
+            val labels = ArrayList<String>()
+            if (prev.optString("repos") != next.optString("repos")) labels.add("depo")
+            if (prev.optString("plugins") != next.optString("plugins")) labels.add("eklenti")
+            if (prev.optString("supEren") != next.optString("supEren")) labels.add("SupEren ayar")
+            if (prev.optString("csSettings") != next.optString("csSettings")) labels.add("CS ayar")
+            if (prev.optString("csLibrary") != next.optString("csLibrary")) labels.add("kitaplık/hesap")
+            labels.joinToString(", ")
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     private fun isVolatileSupErenPrefKey(key: String): Boolean {
         val lower = key.lowercase(Locale.ROOT)
         return lower == "last_summary" || lower.startsWith("last_") || lower.endsWith("_ts")
     }
 
-    private fun isVolatileFingerprintKey(key: String, isDataStore: Boolean): Boolean {
+    private fun shouldIncludeInFingerprint(key: String, isDataStore: Boolean): Boolean {
         val lower = key.lowercase(Locale.ROOT)
-        if (lower.contains("search_query")) return true
-        if (!isDataStore) return false
-        return VOLATILE_DATASTORE_FINGERPRINT_PARTS.any { lower.contains(it) }
+        if (!isDataStore) {
+            // DefaultSharedPrefs: include genuine user settings, exclude transient search/update/timestamp keys
+            return !(lower.contains("search_query") || lower.startsWith("last_") || lower.contains("update_check") || lower.contains("apk_installer"))
+        }
+        // DataStore (rebuild_preference): STRICT WHITELIST — only real Library/Bookmarks, Favorites, Subscriptions, Pinned Providers & Linked Accounts trigger auto-backup!
+        // (All other DataStore keys are STILL backed up in full whenever a backup runs.)
+        return WHITELIST_DATASTORE_FINGERPRINT_PARTS.any { lower.contains(it) }
     }
 
     private fun appendPrefArrayFingerprint(arr: JSONArray, sb: StringBuilder, isDataStore: Boolean) {
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             val k = item.optString("k", "")
-            if (k.isBlank() || isVolatileFingerprintKey(k, isDataStore)) continue
+            if (k.isBlank() || !shouldIncludeInFingerprint(k, isDataStore)) continue
             var rawVal = item.opt("v")?.toString().orEmpty()
             if (isDataStore && k.contains("result_watch_state_data", ignoreCase = true)) {
-                // Ignore Senkron's updatedTime touch so only real bookmark add/remove/category changes trigger backup
                 rawVal = UPDATED_TIME_REGEX.replace(rawVal, "")
             }
             sb.append(k).append('=').append(item.optString("t")).append(':').append(rawVal).append(';')
@@ -883,21 +922,24 @@ class HesapSyncEngine(
         private val DEPRECATED_PLUGINS = setOf("hizlikaynak", "bitrategoster", "introatla", "hiztesti")
         private val UPDATED_TIME_REGEX = Regex("\"updatedTime\"\\s*:\\s*\\d+")
 
-        // Keys that STILL get backed up inside cloudStreamDataStore when a backup runs,
-        // but are ignored when computing the auto-backup diff hash so watching/searching/Senkron never triggers a false backup on every launch!
-        private val VOLATILE_DATASTORE_FINGERPRINT_PARTS = listOf(
-            "download_header_cache",
-            "video_watch_state",
-            "result_episode",
-            "result_season",
-            "result_dub",
-            "search_history",
-            "playback_speed",
-            "current_home_page",
-            "home_bookmarked_last_list",
-            "has_shown",
-            "github_tag",
-            "auto_update"
+        // STRICT WHITELIST for rebuild_preference auto-backup change detection:
+        // Only genuine Library/Bookmarks, Favorites, Subscriptions, Pinned Providers & Linked Accounts trigger auto-backup.
+        // Full cloudStreamDataStore payload is STILL backed up completely whenever a backup runs!
+        private val WHITELIST_DATASTORE_FINGERPRINT_PARTS = listOf(
+            "result_watch_state_data",
+            "result_favorites_state_data",
+            "result_subscribed_state_data",
+            "user_pinned_providers",
+            "account_token",
+            "account_ids",
+            "anilist_token",
+            "anilist_user",
+            "mal_token",
+            "mal_user",
+            "mal_refresh_token",
+            "simkl_token",
+            "open_subtitles_user",
+            "subdl_user"
         )
 
         fun isDeprecatedPlugin(internalName: String, filePath: String = ""): Boolean {

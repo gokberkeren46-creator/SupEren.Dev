@@ -77,9 +77,10 @@ class HesapRenPlugin : Plugin() {
                 if (outcome.uploaded) {
                     Handler(Looper.getMainLooper()).post {
                         try {
+                            val tag = if (outcome.changedSummary.isNotBlank()) " [${outcome.changedSummary}]" else ""
                             Toast.makeText(
                                 appContext,
-                                "☁️ Hesap.Ren (${outcome.deviceName}) yedeği güncellendi (${outcome.repoCount} depo, ${outcome.pluginCount} eklenti)",
+                                "☁️ Hesap.Ren (${outcome.deviceName}) yedeği güncellendi$tag",
                                 Toast.LENGTH_SHORT
                             ).show()
                         } catch (_: Throwable) {}
@@ -88,7 +89,7 @@ class HesapRenPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Hesap.Ren v9 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
+        Log.i(TAG, "Hesap.Ren v10 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
     }
 
     override fun beforeUnload() {

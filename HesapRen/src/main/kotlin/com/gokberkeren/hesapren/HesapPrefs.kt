@@ -80,7 +80,17 @@ class HesapPrefs(context: Context) {
     }
 
     fun clearLastBackupHash(deviceKey: String) {
-        sp.edit().remove("${KEY_LAST_HASH_PREFIX}$deviceKey").apply()
+        sp.edit()
+            .remove("${KEY_LAST_HASH_PREFIX}$deviceKey")
+            .remove("${KEY_LAST_SECTIONS_PREFIX}$deviceKey")
+            .apply()
+    }
+
+    fun getLastSectionHashes(deviceKey: String): String =
+        sp.getString("${KEY_LAST_SECTIONS_PREFIX}$deviceKey", "")?.trim().orEmpty()
+
+    fun setLastSectionHashes(deviceKey: String, json: String) {
+        sp.edit().putString("${KEY_LAST_SECTIONS_PREFIX}$deviceKey", json.trim()).apply()
     }
 
     fun defaultDeviceName(): String {
@@ -127,6 +137,7 @@ class HesapPrefs(context: Context) {
         private const val KEY_AUTO_BACKUP = "auto_backup_on_start"
         private const val KEY_LAST_AUTO_STATUS = "last_auto_backup_status"
         private const val KEY_LAST_HASH_PREFIX = "last_backup_hash_"
+        private const val KEY_LAST_SECTIONS_PREFIX = "last_backup_sections_"
         private val PIN_REGEX = Regex("^\\d{6}$")
 
         fun normalizeDeviceKey(raw: String): String {

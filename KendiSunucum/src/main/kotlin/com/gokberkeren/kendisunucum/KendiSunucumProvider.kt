@@ -148,7 +148,7 @@ class KendiSunucumProvider(
 
         return when (item) {
             is PersonalCatalogItem.Movie -> {
-                val payload = serializeStreamPayload(item.media)
+                val payload = serializeStreamPayload(item.sources)
                 newMovieLoadResponse(
                     name = item.cleanTitle,
                     url = url,
@@ -176,7 +176,7 @@ class KendiSunucumProvider(
 
                 val csEpisodes = ArrayList<Episode>(item.episodes.size)
                 for (ep in item.episodes) {
-                    val payload = serializeStreamPayload(ep.media)
+                    val payload = serializeStreamPayload(ep.sources)
                     val epMeta = seasonMetaMap[ep.season]?.get(ep.episode)
                     csEpisodes.add(
                         newEpisode(
@@ -216,32 +216,52 @@ class KendiSunucumProvider(
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         if (data.isBlank() || !data.trim().startsWith("{")) return false
-        val obj = try { JSONObject(data) } catch (_: Throwable) { return false }
-        val streamUrl = obj.optString("url", "").trim()
-        if (!streamUrl.startsWith("http")) return false
+        val rootObj = try { JSONObject(data) } catch (_: Throwable) { return false }
 
-        val rawName = obj.optString("name", "Depo.Ren")
-        val quality = obj.optInt("quality", 1080)
-        val headersMap = parseHeadersJson(obj.optJSONObject("headers")).toMutableMap()
-
-        // Ensure fresh OAuth Bearer token for Drive v3 API streams (prevents 1-hour expiry during binges)
-        val isDriveApiStream = streamUrl.contains("googleapis.com/drive/v3/files/", ignoreCase = true)
-        val freshToken = if (isDriveApiStream) scanner.getFreshBridgeToken() else null
-        if (!freshToken.isNullOrBlank()) {
-            headersMap["Authorization"] = "Bearer $freshToken"
+        // Support BOTH new multi-source `{"sources":[...]}` and legacy single-source `{"url":"..."}` payloads
+        val sourceObjects = ArrayList<JSONObject>()
+        val sourcesArr = rootObj.optJSONArray("sources")
+        if (sourcesArr != null && sourcesArr.length() > 0) {
+            for (i in 0 until sourcesArr.length()) {
+                sourcesArr.optJSONObject(i)?.let { sourceObjects.add(it) }
+            }
+        } else if (rootObj.optString("url", "").startsWith("http")) {
+            sourceObjects.add(rootObj)
         }
+        if (sourceObjects.isEmpty()) return false
 
-        val subsArr = obj.optJSONArray("subtitles")
-        if (subsArr != null) {
-            for (i in 0 until subsArr.length()) {
-                val so = subsArr.optJSONObject(i) ?: continue
-                val sUrl = so.optString("url", "").trim()
-                val sLang = so.optString("lang", "Türkçe")
-                val sHeaders = parseHeadersJson(so.optJSONObject("headers")).toMutableMap()
-                if (!freshToken.isNullOrBlank() && sUrl.contains("googleapis.com/drive/v3/files/", ignoreCase = true)) {
-                    sHeaders["Authorization"] = "Bearer $freshToken"
-                }
-                if (sUrl.startsWith("http")) {
+        // Fetch fresh OAuth Bearer token ONCE for all Drive v3 API streams & subtitles
+        val needsDriveToken = sourceObjects.any {
+            it.optString("url", "").contains("googleapis.com/drive/v3/files/", ignoreCase = true)
+        }
+        val freshToken = if (needsDriveToken) scanner.getFreshBridgeToken() else null
+
+        val seenSubUrls = HashSet<String>()
+        var emittedAny = false
+
+        for (obj in sourceObjects) {
+            val streamUrl = obj.optString("url", "").trim()
+            if (!streamUrl.startsWith("http")) continue
+
+            val rawName = obj.optString("name", "Depo.Ren")
+            val quality = obj.optInt("quality", 1080)
+            val headersMap = parseHeadersJson(obj.optJSONObject("headers")).toMutableMap()
+
+            if (!freshToken.isNullOrBlank() && streamUrl.contains("googleapis.com/drive/v3/files/", ignoreCase = true)) {
+                headersMap["Authorization"] = "Bearer $freshToken"
+            }
+
+            val subsArr = obj.optJSONArray("subtitles")
+            if (subsArr != null) {
+                for (i in 0 until subsArr.length()) {
+                    val so = subsArr.optJSONObject(i) ?: continue
+                    val sUrl = so.optString("url", "").trim()
+                    if (!sUrl.startsWith("http") || !seenSubUrls.add(sUrl)) continue
+                    val sLang = so.optString("lang", "Türkçe")
+                    val sHeaders = parseHeadersJson(so.optJSONObject("headers")).toMutableMap()
+                    if (!freshToken.isNullOrBlank() && sUrl.contains("googleapis.com/drive/v3/files/", ignoreCase = true)) {
+                        sHeaders["Authorization"] = "Bearer $freshToken"
+                    }
                     subtitleCallback(
                         newSubtitleFile(lang = sLang, url = sUrl) {
                             if (sHeaders.isNotEmpty()) {
@@ -251,25 +271,32 @@ class KendiSunucumProvider(
                     )
                 }
             }
+
+            val isHls = streamUrl.lowercase(Locale.ROOT).contains(".m3u8")
+            val linkType = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+            val displayStem = rawName.substringBeforeLast('.').ifBlank { rawName }.take(32)
+            val qBadge = when {
+                quality >= 2160 && !displayStem.contains("2160") && !displayStem.contains("4k", true) -> " (4K)"
+                else -> ""
+            }
+
+            callback(
+                newExtractorLink(
+                    source = this.name,
+                    name = "${prefs.serverDisplayName} • $displayStem$qBadge",
+                    url = streamUrl,
+                    type = linkType
+                ) {
+                    this.quality = quality
+                    if (headersMap.isNotEmpty()) {
+                        this.headers = headersMap
+                    }
+                }
+            )
+            emittedAny = true
         }
 
-        val isHls = streamUrl.lowercase(Locale.ROOT).contains(".m3u8")
-        val linkType = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-
-        callback(
-            newExtractorLink(
-                source = this.name,
-                name = "${prefs.serverDisplayName} • ${rawName.take(36)}",
-                url = streamUrl,
-                type = linkType
-            ) {
-                this.quality = quality
-                if (headersMap.isNotEmpty()) {
-                    this.headers = headersMap
-                }
-            }
-        )
-        return true
+        return emittedAny
     }
 
     private fun toSearchResponse(item: PersonalCatalogItem): SearchResponse {
@@ -297,27 +324,33 @@ class KendiSunucumProvider(
         }
     }
 
-    private fun serializeStreamPayload(media: MediaStreamFile): String {
+    private fun serializeStreamPayload(sources: List<MediaStreamFile>): String {
         val root = JSONObject()
-        root.put("url", media.streamUrl)
-        root.put("name", media.rawName)
-        root.put("quality", media.qualityHint)
+        val arr = JSONArray()
+        for (media in sources) {
+            val o = JSONObject()
+            o.put("url", media.streamUrl)
+            o.put("name", media.rawName)
+            o.put("quality", media.qualityHint)
 
-        val hObj = JSONObject()
-        media.headers.forEach { (k, v) -> hObj.put(k, v) }
-        root.put("headers", hObj)
+            val hObj = JSONObject()
+            media.headers.forEach { (k, v) -> hObj.put(k, v) }
+            o.put("headers", hObj)
 
-        val subsArr = JSONArray()
-        for (sub in media.subtitles) {
-            val so = JSONObject()
-            so.put("lang", sub.langLabel)
-            so.put("url", sub.url)
-            val sh = JSONObject()
-            sub.headers.forEach { (k, v) -> sh.put(k, v) }
-            so.put("headers", sh)
-            subsArr.put(so)
+            val subsArr = JSONArray()
+            for (sub in media.subtitles) {
+                val so = JSONObject()
+                so.put("lang", sub.langLabel)
+                so.put("url", sub.url)
+                val sh = JSONObject()
+                sub.headers.forEach { (k, v) -> sh.put(k, v) }
+                so.put("headers", sh)
+                subsArr.put(so)
+            }
+            o.put("subtitles", subsArr)
+            arr.put(o)
         }
-        root.put("subtitles", subsArr)
+        root.put("sources", arr)
         return root.toString()
     }
 

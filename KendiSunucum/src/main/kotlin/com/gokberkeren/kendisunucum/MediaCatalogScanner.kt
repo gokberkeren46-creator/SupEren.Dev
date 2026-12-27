@@ -44,8 +44,10 @@ data class SeriesEpisodeEntry(
     val season: Int,
     val episode: Int,
     val title: String,
-    val media: MediaStreamFile
-)
+    val sources: List<MediaStreamFile>
+) {
+    val media: MediaStreamFile get() = sources.first()
+}
 
 sealed class PersonalCatalogItem {
     abstract val id: String
@@ -59,11 +61,13 @@ sealed class PersonalCatalogItem {
         override val id: String,
         override val cleanTitle: String,
         override val yearHint: Int?,
-        val media: MediaStreamFile,
+        val sources: List<MediaStreamFile>,
         override var posterUrl: String? = null,
         override var backdropUrl: String? = null,
         override var plot: String? = null
-    ) : PersonalCatalogItem()
+    ) : PersonalCatalogItem() {
+        val media: MediaStreamFile get() = sources.first()
+    }
 
     data class Series(
         override val id: String,
@@ -316,7 +320,9 @@ class MediaCatalogScanner(
                 when (item) {
                     is PersonalCatalogItem.Movie -> {
                         o.put("kind", "movie")
-                        o.put("media", serializeMedia(item.media))
+                        val srcArr = JSONArray()
+                        for (src in item.sources) srcArr.put(serializeMedia(src))
+                        o.put("sources", srcArr)
                     }
                     is PersonalCatalogItem.Series -> {
                         o.put("kind", "series")
@@ -326,7 +332,9 @@ class MediaCatalogScanner(
                             eo.put("s", ep.season)
                             eo.put("e", ep.episode)
                             eo.put("t", ep.title)
-                            eo.put("m", serializeMedia(ep.media))
+                            val msArr = JSONArray()
+                            for (src in ep.sources) msArr.put(serializeMedia(src))
+                            eo.put("ms", msArr)
                             epsArr.put(eo)
                         }
                         o.put("episodes", epsArr)
@@ -364,13 +372,22 @@ class MediaCatalogScanner(
                     val eps = ArrayList<SeriesEpisodeEntry>(epsArr.length())
                     for (j in 0 until epsArr.length()) {
                         val eo = epsArr.optJSONObject(j) ?: continue
-                        val media = deserializeMedia(eo.optJSONObject("m")) ?: continue
+                        val srcs = ArrayList<MediaStreamFile>()
+                        val msArr = eo.optJSONArray("ms")
+                        if (msArr != null) {
+                            for (k in 0 until msArr.length()) {
+                                deserializeMedia(msArr.optJSONObject(k))?.let { srcs.add(it) }
+                            }
+                        } else {
+                            deserializeMedia(eo.optJSONObject("m"))?.let { srcs.add(it) }
+                        }
+                        if (srcs.isEmpty()) continue
                         eps.add(
                             SeriesEpisodeEntry(
                                 season = eo.optInt("s", 1),
                                 episode = eo.optInt("e", j + 1),
                                 title = eo.optString("t", ""),
-                                media = media
+                                sources = srcs
                             )
                         )
                     }
@@ -378,8 +395,17 @@ class MediaCatalogScanner(
                         list.add(PersonalCatalogItem.Series(id, title, year, eps, poster, backdrop, plot))
                     }
                 } else {
-                    val media = deserializeMedia(o.optJSONObject("media")) ?: continue
-                    list.add(PersonalCatalogItem.Movie(id, title, year, media, poster, backdrop, plot))
+                    val srcs = ArrayList<MediaStreamFile>()
+                    val srcArr = o.optJSONArray("sources")
+                    if (srcArr != null) {
+                        for (k in 0 until srcArr.length()) {
+                            deserializeMedia(srcArr.optJSONObject(k))?.let { srcs.add(it) }
+                        }
+                    } else {
+                        deserializeMedia(o.optJSONObject("media"))?.let { srcs.add(it) }
+                    }
+                    if (srcs.isEmpty()) continue
+                    list.add(PersonalCatalogItem.Movie(id, title, year, srcs, poster, backdrop, plot))
                 }
             }
             if (list.isEmpty()) null else (savedTs to list)
@@ -697,13 +723,15 @@ class MediaCatalogScanner(
                             season = sNum,
                             episode = eNum,
                             title = eTitle,
-                            media = MediaStreamFile(
-                                rawName = eTitle,
-                                relativePath = eTitle,
-                                streamUrl = epUrl,
-                                headers = defaultHeaders,
-                                qualityHint = inferQualityFromName(epUrl),
-                                subtitles = subs
+                            sources = listOf(
+                                MediaStreamFile(
+                                    rawName = eTitle,
+                                    relativePath = eTitle,
+                                    streamUrl = epUrl,
+                                    headers = defaultHeaders,
+                                    qualityHint = inferQualityFromName(epUrl),
+                                    subtitles = subs
+                                )
                             )
                         )
                     )
@@ -730,13 +758,15 @@ class MediaCatalogScanner(
                             id = "json_movie_${i}_${title.hashCode()}",
                             cleanTitle = title,
                             yearHint = year,
-                            media = MediaStreamFile(
-                                rawName = title,
-                                relativePath = title,
-                                streamUrl = url,
-                                headers = defaultHeaders,
-                                qualityHint = inferQualityFromName(title),
-                                subtitles = subs
+                            sources = listOf(
+                                MediaStreamFile(
+                                    rawName = title,
+                                    relativePath = title,
+                                    streamUrl = url,
+                                    headers = defaultHeaders,
+                                    qualityHint = inferQualityFromName(title),
+                                    subtitles = subs
+                                )
                             ),
                             posterUrl = poster,
                             backdropUrl = backdrop,
@@ -944,31 +974,44 @@ class MediaCatalogScanner(
 
             if (isSeries) {
                 val sortedRaw = itemsInFolder.sortedBy { naturalSortKey(it.raw.path) }
-                val epEntries = ArrayList<SeriesEpisodeEntry>(sortedRaw.size)
-                val usedPairs = HashSet<Pair<Int, Int>>()
+                // Merge multiple quality files for the same explicit (season, episode) into one episode with multiple sources!
+                val groupedBySe = LinkedHashMap<Pair<Int, Int>, MutableList<MediaStreamFile>>()
+                var fallbackSeq = 1
 
-                for ((seqIdx, item) in sortedRaw.withIndex()) {
+                for (item in sortedRaw) {
                     val stem = item.raw.name.substringBeforeLast('.')
                     val explicit = parseExplicitEpisodeFromFileName(item.raw.name)
                     val pureNumericEp = Regex("""^0*(\d{1,3})$""").find(stem.trim())?.groupValues?.get(1)?.toIntOrNull()
 
                     val seasonNum = explicit?.first ?: item.folderCtx.folderSeasonNumber ?: 1
-                    var epNum = explicit?.second ?: pureNumericEp ?: (seqIdx + 1)
-                    while (!usedPairs.add(seasonNum to epNum)) {
-                        epNum++
+                    val key = if (explicit != null || pureNumericEp != null) {
+                        seasonNum to (explicit?.second ?: pureNumericEp!!)
+                    } else {
+                        var candidate = seasonNum to fallbackSeq
+                        while (groupedBySe.containsKey(candidate)) {
+                            fallbackSeq++
+                            candidate = seasonNum to fallbackSeq
+                        }
+                        fallbackSeq++
+                        candidate
                     }
-
-                    epEntries.add(
-                        SeriesEpisodeEntry(
-                            season = seasonNum,
-                            episode = epNum,
-                            title = "",
-                            media = item.mediaFile
-                        )
-                    )
+                    groupedBySe.getOrPut(key) { ArrayList() }.add(item.mediaFile)
                 }
 
-                val finalEpisodes = epEntries.sortedWith(compareBy({ it.season }, { it.episode }))
+                val finalEpisodes = groupedBySe.entries
+                    .sortedWith(compareBy({ it.key.first }, { it.key.second }))
+                    .map { (se, mediaList) ->
+                        val sortedSources = mediaList.sortedWith(
+                            compareByDescending<MediaStreamFile> { it.qualityHint }
+                                .thenBy { naturalSortKey(it.rawName) }
+                        )
+                        SeriesEpisodeEntry(
+                            season = se.first,
+                            episode = se.second,
+                            title = "",
+                            sources = sortedSources
+                        )
+                    }
 
                 seriesResult.add(
                     PersonalCatalogItem.Series(
@@ -979,14 +1022,33 @@ class MediaCatalogScanner(
                     )
                 )
             } else {
-                // Single-file Movie folder (e.g. "Inception (2010)/film.geo")
-                val primary = itemsInFolder.first()
+                // Movie folder (supports single file OR multiple quality files like `Verity/2160p.geo` + `Verity/1080p.geo`!)
+                val dirPath = itemsInFolder.first().raw.path.substringBeforeLast('/', "")
+                val folderSubs = subsByDir[dirPath].orEmpty().map { sub ->
+                    val subStem = sub.name.substringBeforeLast('.').lowercase(Locale.ROOT)
+                    val lang = when {
+                        subStem.contains("en") || subStem.contains("eng") -> "English"
+                        else -> "Türkçe"
+                    }
+                    SubtitleTrack(langLabel = lang, url = sub.url, headers = sub.headers)
+                }
+
+                val sortedSources = itemsInFolder
+                    .map { it.mediaFile }
+                    .map { mf ->
+                        if (mf.subtitles.isEmpty() && folderSubs.isNotEmpty()) mf.copy(subtitles = folderSubs) else mf
+                    }
+                    .sortedWith(
+                        compareByDescending<MediaStreamFile> { it.qualityHint }
+                            .thenBy { naturalSortKey(it.rawName) }
+                    )
+
                 moviesResult.add(
                     PersonalCatalogItem.Movie(
                         id = "folder_movie_${entry.key.hashCode()}",
                         cleanTitle = cleanFolderTitle,
                         yearHint = folderYear,
-                        media = primary.mediaFile
+                        sources = sortedSources
                     )
                 )
             }
@@ -1010,7 +1072,7 @@ class MediaCatalogScanner(
                         season = seasonNum ?: 1,
                         episode = epNum,
                         title = "",
-                        media = item.mediaFile
+                        sources = listOf(item.mediaFile)
                     )
                 )
             } else {
@@ -1020,7 +1082,7 @@ class MediaCatalogScanner(
                         id = "root_movie_${lIdx}_${item.raw.url.hashCode()}",
                         cleanTitle = movieTitle,
                         yearHint = yr,
-                        media = item.mediaFile
+                        sources = listOf(item.mediaFile)
                     )
                 )
             }
@@ -1230,7 +1292,7 @@ class MediaCatalogScanner(
     }
 
     companion object {
-        private const val DISK_CACHE_PREFS = "deporen_catalog_disk_cache_v1"
+        private const val DISK_CACHE_PREFS = "deporen_catalog_disk_cache_v2"
         private const val DISK_KEY_SIG = "sig"
         private const val DISK_KEY_TS = "ts"
         private const val DISK_KEY_JSON = "json"

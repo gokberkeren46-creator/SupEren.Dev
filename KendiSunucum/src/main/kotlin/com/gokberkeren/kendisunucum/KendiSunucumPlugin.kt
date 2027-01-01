@@ -2,6 +2,7 @@ package com.gokberkeren.kendisunucum
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
@@ -24,17 +25,26 @@ class KendiSunucumPlugin : Plugin() {
         registerMainAPI(KendiSunucumProvider(prefs, scanner, enricher))
 
         openSettings = { ctx ->
-            val act = (ctx as? Activity) ?: try {
-                CommonActivity.activity
-            } catch (_: Throwable) {
-                null
-            }
-            if (act != null) {
+            val act = resolveActivity(ctx)
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
                 KendiSunucumSettingsDialog.show(act, prefs, scanner)
             }
         }
 
-        Log.i(TAG, "Depo.Ren v3 loaded")
+        Log.i(TAG, "Depo.Ren v11 loaded")
+    }
+
+    private fun resolveActivity(ctx: Context?): Activity? {
+        var cur = ctx
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur.takeIf { !it.isFinishing && !it.isDestroyed }
+            cur = cur.baseContext
+        }
+        return try {
+            CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun beforeUnload() {

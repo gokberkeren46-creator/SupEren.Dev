@@ -3,8 +3,10 @@ package com.gokberkeren.birlikteizle
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Base64
 import android.util.Log
+import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.plugins.PluginManager
@@ -31,7 +33,7 @@ class BirlikteIzlePlugin : Plugin() {
         playerHook = hook
 
         val app = context.applicationContext as? Application
-        val activity = context as? Activity
+        val activity = resolveActivity(context)
         if (app != null) {
             hook.register(app, activity)
         } else {
@@ -39,8 +41,10 @@ class BirlikteIzlePlugin : Plugin() {
         }
 
         openSettings = { ctx ->
-            val targetCtx = hook.currentActivity() ?: ctx
-            RoomDialog.show(targetCtx, manager)
+            val targetAct = hook.currentActivity() ?: resolveActivity(ctx)
+            if (targetAct != null && !targetAct.isFinishing && !targetAct.isDestroyed) {
+                RoomDialog.show(targetAct, manager)
+            }
         }
 
         // Automatically deactivate & delete legacy HizliKaynak (Kaynak Değiştir) if still installed locally so DPAD_UP long-press never clashes
@@ -66,7 +70,20 @@ class BirlikteIzlePlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Birlikteİzleyelim v19 loaded (clientId=${manager.clientId})")
+        Log.i(TAG, "Birlikteİzleyelim v20 loaded (clientId=${manager.clientId})")
+    }
+
+    private fun resolveActivity(ctx: Context?): Activity? {
+        var cur = ctx
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur.takeIf { !it.isFinishing && !it.isDestroyed }
+            cur = cur.baseContext
+        }
+        return try {
+            CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun beforeUnload() {

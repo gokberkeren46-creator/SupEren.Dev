@@ -66,6 +66,7 @@ object NeIzlesemDialog {
     private val posterCache = LruCache<String, Bitmap>(24)
 
     fun show(activity: FragmentActivity, engine: PoolEngine) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var drawJob: Job? = null
         var filter = FilterState()

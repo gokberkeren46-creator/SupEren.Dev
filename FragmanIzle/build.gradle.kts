@@ -1,4 +1,4 @@
-version = 4
+version = 5
 
 cloudstream {
     description = "FragmanIzle - Film ve dizi detay sayfasında 'Oynat' butonunun yanına/altına '🎬 Fragman' butonu ekler (Türkçe fragman öncelikli, uygulama içi pencere veya YouTube/SmartTube desteği). Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."

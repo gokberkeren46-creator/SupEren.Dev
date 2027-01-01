@@ -1,4 +1,4 @@
-version = 5
+version = 6
 
 cloudstream {
     description = "DetayPlus - Film ve dizi detay sayfasında başlığın hemen altına gerçek IMDb puanı, TMDB beğeni yüzdesi, yapım yılı ve süre/sezon rozetlerini ekler. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."

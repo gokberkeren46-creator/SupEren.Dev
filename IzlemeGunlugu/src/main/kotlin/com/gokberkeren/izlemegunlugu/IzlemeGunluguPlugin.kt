@@ -3,6 +3,7 @@ package com.gokberkeren.izlemegunlugu
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -37,11 +38,7 @@ class IzlemeGunluguPlugin : Plugin() {
         tracker = hook
 
         val app = context.applicationContext as? Application
-        val initialAct = (context as? Activity) ?: try {
-            CommonActivity.activity
-        } catch (_: Throwable) {
-            null
-        }
+        val initialAct = resolveActivity(context)
         if (app != null) {
             hook.register(app, initialAct)
         }
@@ -49,17 +46,26 @@ class IzlemeGunluguPlugin : Plugin() {
         registerSupErenDockBridge()
 
         openSettings = { ctx ->
-            val act = hook.currentActivity() ?: (ctx as? Activity) ?: try {
-                CommonActivity.activity
-            } catch (_: Throwable) {
-                null
-            }
-            if (act != null) {
+            val act = hook.currentActivity() ?: resolveActivity(ctx)
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
                 GunlukDialog.show(act, gunlukPrefs, logStore)
             }
         }
 
-        Log.i(TAG, "İzleme Günlüğü v2 loaded (initialAct=${initialAct != null})")
+        Log.i(TAG, "İzleme Günlüğü v4 loaded (initialAct=${initialAct != null})")
+    }
+
+    private fun resolveActivity(ctx: Context?): Activity? {
+        var cur = ctx
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur.takeIf { !it.isFinishing && !it.isDestroyed }
+            cur = cur.baseContext
+        }
+        return try {
+            CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun beforeUnload() {

@@ -1,7 +1,9 @@
 package com.gokberkeren.bulutsenkron
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -44,6 +46,10 @@ object SyncDialog {
     private const val COLOR_CONNECTING = 0xFFF59E0B.toInt()
 
     fun show(context: Context, prefs: SyncPrefs, engine: SyncEngine) {
+        var cur: Context? = context
+        while (cur is ContextWrapper && cur !is Activity) cur = cur.baseContext
+        val act = cur as? Activity
+        if (act != null && (act.isFinishing || act.isDestroyed)) return
         val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val dm = context.resources.displayMetrics
         val d = dm.density

@@ -3,6 +3,7 @@ package com.gokberkeren.neizlesem
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -19,6 +20,7 @@ import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
+import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import java.lang.ref.WeakReference
@@ -46,7 +48,7 @@ class NeIzlesemPlugin : Plugin() {
         engine = poolEngine
 
         val app = context.applicationContext as? Application
-        val initialAct = context as? FragmentActivity
+        val initialAct = resolveFragmentActivity(context)
         if (initialAct != null) currentActivityRef = WeakReference(initialAct)
         if (app != null) {
             registeredApp = app
@@ -57,13 +59,26 @@ class NeIzlesemPlugin : Plugin() {
         registerCenterDockBridge()
 
         openSettings = { ctx ->
-            val targetAct = currentActivity() ?: (ctx as? FragmentActivity)
-            if (targetAct != null) {
+            val targetAct = currentActivity() ?: resolveFragmentActivity(ctx)
+            if (targetAct != null && !targetAct.isFinishing && !targetAct.isDestroyed) {
                 NeIzlesemDialog.show(targetAct, poolEngine)
             }
         }
 
-        Log.i(TAG, "Ne İzlesem loaded")
+        Log.i(TAG, "Ne İzlesem v9 loaded")
+    }
+
+    private fun resolveFragmentActivity(ctx: Context?): FragmentActivity? {
+        var cur = ctx
+        while (cur is ContextWrapper) {
+            if (cur is FragmentActivity) return cur.takeIf { !it.isFinishing && !it.isDestroyed }
+            cur = cur.baseContext
+        }
+        return try {
+            (CommonActivity.activity as? FragmentActivity)?.takeIf { !it.isFinishing && !it.isDestroyed }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun beforeUnload() {
@@ -129,13 +144,46 @@ class NeIzlesemPlugin : Plugin() {
         }
     }
 
+    private fun isComposeView(view: View?): Boolean {
+        var cls: Class<*>? = view?.javaClass
+        while (cls != null) {
+            if (cls.name.contains("ComposeView")) return true
+            cls = cls.superclass
+        }
+        return false
+    }
+
+    private fun resolveSafeOverlayHost(fragment: Fragment): ViewGroup? {
+        val v = fragment.view ?: return null
+        if (!isComposeView(v) && v is ViewGroup) return v
+        val parent = v.parent as? ViewGroup
+        if (parent != null && !isComposeView(parent)) return parent
+        return fragment.activity?.findViewById(android.R.id.content)
+    }
+
+    private fun statusBarTopInsetPx(view: View, dpMax: Int): Int {
+        return try {
+            @Suppress("DEPRECATION")
+            val top = view.rootWindowInsets?.systemWindowInsetTop ?: 0
+            top.coerceIn(0, dpMax)
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun isHomeFragment(f: Fragment): Boolean {
+        val s = f.javaClass.simpleName
+        return s == "HomeFragment" || s == "HomeFragment2"
+    }
+
     private fun attachFallbackButton(fragment: Fragment) {
         if (unloaded) return
         if (isSupErenDockActive()) {
             detachFallbackButton()
             return
         }
-        val container = fragment.view as? ViewGroup ?: return
+        val isComposeHome = isComposeView(fragment.view)
+        val container = resolveSafeOverlayHost(fragment) ?: return
         if (fallbackHost === container && fallbackOverlay?.isAttachedToWindow == true) {
             fallbackOverlay?.bringToFront()
             return
@@ -145,6 +193,7 @@ class NeIzlesemPlugin : Plugin() {
         val ctx = container.context
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * d).toInt()
+        val topInset = if (isComposeHome) statusBarTopInsetPx(container, dp(64)) else 0
 
         val root = FrameLayout(ctx).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -191,14 +240,18 @@ class NeIzlesemPlugin : Plugin() {
                 Gravity.TOP or Gravity.END
             ).apply {
                 marginEnd = dp(12)
-                topMargin = dp(10)
+                topMargin = dp(10) + topInset
             }
         )
 
-        container.addView(root)
-        root.bringToFront()
-        fallbackHost = container
-        fallbackOverlay = root
+        try {
+            container.addView(root)
+            root.bringToFront()
+            fallbackHost = container
+            fallbackOverlay = root
+        } catch (t: Throwable) {
+            Log.w(TAG, "Fallback button attach skipped safely", t)
+        }
     }
 
     private fun detachFallbackButton() {
@@ -232,12 +285,17 @@ class NeIzlesemPlugin : Plugin() {
     private val fragmentCallbacks = object : FragmentManager.FragmentLifecycleCallbacks() {
         override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
             if (unloaded) return
-            if (f.javaClass.simpleName == "HomeFragment") {
+            if (isHomeFragment(f)) {
                 mainHandler.post { attachFallbackButton(f) }
             }
         }
+        override fun onFragmentPaused(fm: FragmentManager, f: Fragment) {
+            if (isHomeFragment(f)) {
+                detachFallbackButton()
+            }
+        }
         override fun onFragmentViewDestroyed(fm: FragmentManager, f: Fragment) {
-            if (f.javaClass.simpleName == "HomeFragment") {
+            if (isHomeFragment(f)) {
                 detachFallbackButton()
             }
         }

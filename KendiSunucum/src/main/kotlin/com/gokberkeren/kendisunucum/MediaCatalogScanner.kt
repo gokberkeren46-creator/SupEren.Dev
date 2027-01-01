@@ -56,15 +56,17 @@ sealed class PersonalCatalogItem {
     abstract var posterUrl: String?
     abstract var backdropUrl: String?
     abstract var plot: String?
+    abstract var rating: Double?
 
     data class Movie(
         override val id: String,
         override val cleanTitle: String,
         override val yearHint: Int?,
         val sources: List<MediaStreamFile>,
-        override var posterUrl: String? = null,
-        override var backdropUrl: String? = null,
-        override var plot: String? = null
+        @Volatile override var posterUrl: String? = null,
+        @Volatile override var backdropUrl: String? = null,
+        @Volatile override var plot: String? = null,
+        @Volatile override var rating: Double? = null
     ) : PersonalCatalogItem() {
         val media: MediaStreamFile get() = sources.first()
     }
@@ -74,9 +76,10 @@ sealed class PersonalCatalogItem {
         override val cleanTitle: String,
         override val yearHint: Int?,
         val episodes: List<SeriesEpisodeEntry>,
-        override var posterUrl: String? = null,
-        override var backdropUrl: String? = null,
-        override var plot: String? = null
+        @Volatile override var posterUrl: String? = null,
+        @Volatile override var backdropUrl: String? = null,
+        @Volatile override var plot: String? = null,
+        @Volatile override var rating: Double? = null
     ) : PersonalCatalogItem()
 }
 
@@ -136,12 +139,16 @@ class MediaCatalogScanner(
     }
 
     fun persistCurrentCache() {
-        val items = cachedItems
-        val sig = cachedConfigSig
-        val ts = cachedAtMs
-        if (items.isNotEmpty() && sig.isNotBlank()) {
-            bgScope.launch {
-                saveToDiskCache(sig, ts, items)
+        bgScope.launch {
+            val snapshot: Triple<String, Long, List<PersonalCatalogItem>>? = mutex.withLock {
+                if (cachedItems.isNotEmpty() && cachedConfigSig.isNotBlank()) {
+                    Triple(cachedConfigSig, cachedAtMs, cachedItems.toList())
+                } else {
+                    null
+                }
+            }
+            if (snapshot != null) {
+                saveToDiskCache(snapshot.first, snapshot.second, snapshot.third)
             }
         }
     }
@@ -269,6 +276,7 @@ class MediaCatalogScanner(
             if (item.posterUrl.isNullOrBlank()) item.posterUrl = prev.posterUrl
             if (item.backdropUrl.isNullOrBlank()) item.backdropUrl = prev.backdropUrl
             if (item.plot.isNullOrBlank()) item.plot = prev.plot
+            if (item.rating == null) item.rating = prev.rating
         }
 
         if (enrichBatch && prefs.tmdbEnrichEnabled && items.isNotEmpty()) {
@@ -287,6 +295,7 @@ class MediaCatalogScanner(
                                 if (item.posterUrl.isNullOrBlank()) item.posterUrl = info.posterUrl
                                 if (item.backdropUrl.isNullOrBlank()) item.backdropUrl = info.backdropUrl
                                 if (item.plot.isNullOrBlank()) item.plot = info.overview
+                                if (item.rating == null && info.rating != null) item.rating = info.rating
                             }
                         }
                     }.awaitAll()
@@ -317,6 +326,7 @@ class MediaCatalogScanner(
                 if (!item.posterUrl.isNullOrBlank()) o.put("poster", item.posterUrl)
                 if (!item.backdropUrl.isNullOrBlank()) o.put("backdrop", item.backdropUrl)
                 if (!item.plot.isNullOrBlank()) o.put("plot", item.plot)
+                item.rating?.let { o.put("rating", it) }
                 when (item) {
                     is PersonalCatalogItem.Movie -> {
                         o.put("kind", "movie")
@@ -367,6 +377,7 @@ class MediaCatalogScanner(
                 val poster = o.optString("poster", "").takeIf { it.isNotBlank() }
                 val backdrop = o.optString("backdrop", "").takeIf { it.isNotBlank() }
                 val plot = o.optString("plot", "").takeIf { it.isNotBlank() }
+                val rating = if (o.has("rating")) o.optDouble("rating", 0.0).takeIf { it in 0.1..10.0 } else null
                 if (o.optString("kind") == "series") {
                     val epsArr = o.optJSONArray("episodes") ?: continue
                     val eps = ArrayList<SeriesEpisodeEntry>(epsArr.length())
@@ -392,7 +403,7 @@ class MediaCatalogScanner(
                         )
                     }
                     if (eps.isNotEmpty()) {
-                        list.add(PersonalCatalogItem.Series(id, title, year, eps, poster, backdrop, plot))
+                        list.add(PersonalCatalogItem.Series(id, title, year, eps, poster, backdrop, plot, rating))
                     }
                 } else {
                     val srcs = ArrayList<MediaStreamFile>()
@@ -405,7 +416,7 @@ class MediaCatalogScanner(
                         deserializeMedia(o.optJSONObject("media"))?.let { srcs.add(it) }
                     }
                     if (srcs.isEmpty()) continue
-                    list.add(PersonalCatalogItem.Movie(id, title, year, srcs, poster, backdrop, plot))
+                    list.add(PersonalCatalogItem.Movie(id, title, year, srcs, poster, backdrop, plot, rating))
                 }
             }
             if (list.isEmpty()) null else (savedTs to list)

@@ -29,6 +29,7 @@ object KendiSunucumSettingsDialog {
         prefs: KendiSunucumPrefs,
         scanner: MediaCatalogScanner
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val d = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
 

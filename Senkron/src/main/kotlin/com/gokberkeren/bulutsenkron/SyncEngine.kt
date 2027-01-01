@@ -425,6 +425,8 @@ class SyncEngine(
             val marker = "$FOLDER_RESUME/"
             val editor = sp.edit()
 
+            val affectedParentIds = LinkedHashSet<Int>()
+
             // Remove any local non-download, non-live resume item that was deleted in the latest snapshot
             for (k in all.keys) {
                 val mi = k.indexOf(marker)
@@ -439,6 +441,7 @@ class SyncEngine(
                     }
                     if (!isDownload) {
                         editor.remove(k)
+                        pid.toIntOrNull()?.let { affectedParentIds.add(it) }
                     }
                 }
             }
@@ -446,6 +449,7 @@ class SyncEngine(
             // Write all entries including download_header_cache/{pid} so brand-new movies render on Home!
             for (e in snapshot.values) {
                 editor.putString("$prefix$FOLDER_RESUME/${e.parentId}", e.resumeRaw)
+                e.parentId.toIntOrNull()?.let { affectedParentIds.add(it) }
                 if (!e.headerCacheRaw.isNullOrBlank()) {
                     editor.putString("$FOLDER_HEADER_CACHE/${e.parentId}", e.headerCacheRaw)
                     editor.putString("$FOLDER_HEADER_CACHE_BACKUP/${e.parentId}", e.headerCacheRaw)
@@ -458,6 +462,9 @@ class SyncEngine(
                 }
             }
             editor.commit()
+
+            val accountInt = prefix.trimEnd('/').toIntOrNull() ?: readSelectedAccountIndex()
+            notifyComposeContinueWatching(accountInt, affectedParentIds)
         } finally {
             ignorePrefChangesUntilMs = SystemClock.elapsedRealtime() + 1_500L
             applyingRemoteSnapshot = false
@@ -509,11 +516,80 @@ class SyncEngine(
 
     private fun unwrap(o: Any?): Any? = if (o is Lazy<*>) o.value else o
 
+    private fun readSelectedAccountIndex(): Int {
+        return try {
+            val helperCls = Class.forName("com.lagradost.cloudstream3.utils.DataStoreHelper")
+            val inst = helperCls.getDeclaredField("INSTANCE").get(null)
+            val getter = helperCls.methods.firstOrNull { it.name == "getSelectedKeyIndex" && it.parameterCount == 0 }
+            (getter?.invoke(inst) as? Int) ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun notifyComposeContinueWatching(account: Int, parentIds: Collection<Int>) {
+        if (parentIds.isEmpty()) return
+        try {
+            val cwCls = Class.forName("com.lagradost.cloudstream3.ui.home.ContinueWatching")
+            val inst = cwCls.getDeclaredField("INSTANCE").get(null) ?: return
+            val notifyMethod = cwCls.methods.firstOrNull {
+                it.name == "notifyChanged" &&
+                    it.parameterCount == 2 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType
+            } ?: return
+            for (pid in parentIds) {
+                try {
+                    notifyMethod.invoke(inst, account, pid)
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+            // Older CloudStream APK (without Compose ContinueWatching) — safely ignored
+        }
+    }
+
+    private fun triggerComposeHomeResumeReload(homeFrag: Fragment): Boolean {
+        return try {
+            val store = homeFrag.viewModelStore
+            var storeCls: Class<*>? = store.javaClass
+            var homeVm: Any? = null
+            while (storeCls != null && homeVm == null) {
+                for (f in storeCls.declaredFields) {
+                    if (!Map::class.java.isAssignableFrom(f.type)) continue
+                    f.isAccessible = true
+                    val map = f.get(store) as? Map<*, *> ?: continue
+                    homeVm = map.values.firstOrNull {
+                        it != null && it.javaClass.name == "com.lagradost.cloudstream4.viewmodels.HomeViewModel"
+                    }
+                    if (homeVm != null) break
+                }
+                storeCls = storeCls.superclass
+            }
+            val vm = homeVm ?: return false
+            val cl = vm.javaClass.classLoader
+            val actionCls = Class.forName("com.lagradost.cloudstream4.viewmodels.HomeAction\$LoadResumeWatching", false, cl)
+            val actionInst = actionCls.getDeclaredField("INSTANCE").get(null) ?: return false
+            val onAction = vm.javaClass.methods.firstOrNull {
+                it.name == "onAction" && it.parameterCount == 1
+            } ?: return false
+            onAction.invoke(vm, actionInst)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun reloadHomeUi() {
         mainHandler.post {
             if (unloaded) return@post
             val homeFrag = activeHomeFragmentRef?.get() ?: return@post
             try {
+                // 1) New Compose HomeFragment2 (2027-01-01+)
+                if (triggerComposeHomeResumeReload(homeFrag)) {
+                    return@post
+                }
+                // 2) Legacy XML HomeFragment (pre-2027-01-01 TV APK)
                 var cur: Class<*>? = homeFrag.javaClass
                 while (cur != null) {
                     for (f in cur.declaredFields) {
@@ -537,13 +613,43 @@ class SyncEngine(
 
     // ---- Honest Top-Left Badge ----
 
+    private fun isComposeView(view: View?): Boolean {
+        var cls: Class<*>? = view?.javaClass
+        while (cls != null) {
+            if (cls.name.contains("ComposeView")) return true
+            cls = cls.superclass
+        }
+        return false
+    }
+
+    private fun resolveSafeOverlayHost(fragment: Fragment): ViewGroup? {
+        val v = fragment.view ?: return null
+        if (!isComposeView(v) && v is ViewGroup) return v
+        val parent = v.parent as? ViewGroup
+        if (parent != null && !isComposeView(parent)) return parent
+        return fragment.activity?.findViewById(android.R.id.content)
+    }
+
+    private fun statusBarTopInsetPx(view: View, dpMax: Int): Int {
+        return try {
+            @Suppress("DEPRECATION")
+            val top = view.rootWindowInsets?.systemWindowInsetTop ?: 0
+            top.coerceIn(0, dpMax)
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
     private fun attachBadge(fragment: Fragment) {
         if (unloaded) return
         detachBadge()
-        val container = fragment.view as? ViewGroup ?: return
+        val isComposeHome = isComposeView(fragment.view)
+        val container = resolveSafeOverlayHost(fragment) ?: return
         val ctx = container.context
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * d).toInt()
+
+        val topInset = if (isComposeHome) statusBarTopInsetPx(container, dp(64)) else 0
 
         val root = FrameLayout(ctx).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -589,16 +695,20 @@ class SyncEngine(
                 Gravity.TOP or Gravity.START
             ).apply {
                 marginStart = dp(10)
-                topMargin = dp(8)
+                topMargin = dp(8) + topInset
             }
         )
-        container.addView(root)
-        root.bringToFront()
-        badgeHost = container
-        badgeRoot = root
-        badgeDot = dot
-        badgeText = label
-        updateBadge()
+        try {
+            container.addView(root)
+            root.bringToFront()
+            badgeHost = container
+            badgeRoot = root
+            badgeDot = dot
+            badgeText = label
+            updateBadge()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Badge attach skipped safely", t)
+        }
     }
 
     private fun detachBadge() {
@@ -722,6 +832,14 @@ class SyncEngine(
                 if (prefs.resolveEndpointUrl() != null) {
                     schedulePush(delayMs = 2_000L)
                 }
+            }
+        }
+
+        override fun onFragmentViewDestroyed(fm: FragmentManager, f: Fragment) {
+            if (unloaded) return
+            if (f.javaClass.name.contains("HomeFragment") && activeHomeFragmentRef?.get() === f) {
+                detachBadge()
+                activeHomeFragmentRef = null
             }
         }
     }

@@ -1,7 +1,9 @@
 package com.gokberkeren.superentema
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -32,6 +34,10 @@ object TemaSettingsDialog {
     private const val COLOR_TEXT_SECONDARY = 0xFF94A3B8.toInt()
 
     fun show(context: Context, prefs: TemaPrefs, isTv: Boolean, onChanged: () -> Unit) {
+        var cur: Context? = context
+        while (cur is ContextWrapper && cur !is Activity) cur = cur.baseContext
+        val act = cur as? Activity
+        if (act != null && (act.isFinishing || act.isDestroyed)) return
         val dm = context.resources.displayMetrics
         val d = dm.density
         fun dp(v: Int): Int = (v * d).toInt()

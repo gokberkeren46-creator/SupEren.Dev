@@ -508,6 +508,9 @@ class HesapSyncEngine(
                         csDataStoreCount = importPrefArray(getCsDataStorePrefs(), csDsArr)
                     }
                     cloudStreamRestored = (csSettingsCount + csDataStoreCount) > 0
+                    if (cloudStreamRestored) {
+                        notifyComposePreferenceStores()
+                    }
                 }
             }
 
@@ -863,6 +866,37 @@ class HesapSyncEngine(
             }
         }
         return restoredFiles
+    }
+
+    private fun notifyComposePreferenceStores() {
+        try {
+            val helperCls = Class.forName("com.lagradost.cloudstream3.utils.DataStoreHelper")
+            val helperInst = helperCls.getDeclaredField("INSTANCE").get(null)
+            val accountIdx = (helperCls.methods.firstOrNull {
+                it.name == "getSelectedKeyIndex" && it.parameterCount == 0
+            }?.invoke(helperInst) as? Int) ?: 0
+
+            try {
+                val acctStoreCls = Class.forName("com.mihon.common.preference.AndroidAccountPreferenceStore")
+                val companion = acctStoreCls.getDeclaredField("Companion").get(null)
+                companion?.javaClass?.methods?.firstOrNull {
+                    it.name == "setAccount" && it.parameterCount == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType
+                }?.invoke(companion, accountIdx)
+            } catch (_: Throwable) {}
+
+            try {
+                val dataStoreCls = Class.forName("com.mihon.common.preference.DataPreferenceStore")
+                val companion = dataStoreCls.getDeclaredField("Companion").get(null)
+                val keyFlow = companion?.javaClass?.methods?.firstOrNull {
+                    it.name == "getKeyFlow" && it.parameterCount == 0
+                }?.invoke(companion)
+                keyFlow?.javaClass?.methods?.firstOrNull {
+                    it.name == "tryEmit" && it.parameterCount == 1
+                }?.invoke(keyFlow, null)
+            } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            // Older CloudStream APK without Compose preference stores — safely ignored
+        }
     }
 
     private fun propagateCredentialsToSupErenPlugins() {

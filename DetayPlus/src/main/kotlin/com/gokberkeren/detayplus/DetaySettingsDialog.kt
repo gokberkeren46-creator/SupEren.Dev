@@ -22,6 +22,7 @@ object DetaySettingsDialog {
     private const val COLOR_MUTED_FOCUS = 0xFF394769.toInt()
 
     fun show(activity: Activity, prefs: DetayPrefs, onChanged: () -> Unit) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val d = activity.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * d).toInt()
 

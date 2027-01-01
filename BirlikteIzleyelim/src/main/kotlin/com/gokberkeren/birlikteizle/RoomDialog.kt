@@ -1,9 +1,11 @@
 package com.gokberkeren.birlikteizle
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -55,6 +57,10 @@ object RoomDialog {
     private const val COLOR_OFFLINE = 0xFF64748B.toInt()
 
     fun show(context: Context, roomManager: RoomManager) {
+        var cur: Context? = context
+        while (cur is ContextWrapper && cur !is Activity) cur = cur.baseContext
+        val act = cur as? Activity
+        if (act != null && (act.isFinishing || act.isDestroyed)) return
         val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val dm = context.resources.displayMetrics
         val density = dm.density

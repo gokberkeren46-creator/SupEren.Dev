@@ -1,4 +1,4 @@
-version = 8
+version = 9
 
 cloudstream {
     description = "Ne İzlesem - Kategori ve IMDb puanına göre yüklü sitelerinizden 3 sürpriz film/dizi önerir, seçtiğinizi direkt açar (Tam uyum için SupEren v2.0 temasını etkinleştirin). Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."

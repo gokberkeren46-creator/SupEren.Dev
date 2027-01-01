@@ -16,7 +16,8 @@ data class EnrichedTmdbInfo(
     val posterUrl: String?,
     val backdropUrl: String?,
     val year: Int?,
-    val overview: String?
+    val overview: String?,
+    val rating: Double? = null
 )
 
 data class TmdbEpisodeMeta(
@@ -137,6 +138,7 @@ class TmdbPosterEnricher {
                                 var plot = chosen.optString("overview", "").takeIf { it.isNotBlank() }
                                 val dateStr = if (isSeries) chosen.optString("first_air_date") else chosen.optString("release_date")
                                 val yr = dateStr.take(4).toIntOrNull() ?: yearHint
+                                var voteAvg = chosen.optDouble("vote_average", 0.0).takeIf { it in 0.1..10.0 }
 
                                 // If matched via en-US fallback, try pulling Turkish overview/poster from tr-TR detail
                                 if (lang == "en-US" && tmdbId > 0) {
@@ -148,6 +150,9 @@ class TmdbPosterEnricher {
                                                 trObj.optString("overview", "").takeIf { it.isNotBlank() }?.let { plot = it }
                                                 trObj.optString("poster_path", "").takeIf { it.startsWith("/") }?.let { posterPath = it }
                                                 trObj.optString("backdrop_path", "").takeIf { it.startsWith("/") }?.let { backdropPath = it }
+                                                if (voteAvg == null) {
+                                                    voteAvg = trObj.optDouble("vote_average", 0.0).takeIf { it in 0.1..10.0 }
+                                                }
                                             }
                                         }
                                     } catch (_: Throwable) {}
@@ -158,7 +163,8 @@ class TmdbPosterEnricher {
                                     posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
                                     backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
                                     year = yr,
-                                    overview = plot
+                                    overview = plot,
+                                    rating = voteAvg
                                 )
                                 cache[key] = info
                                 return@withContext info

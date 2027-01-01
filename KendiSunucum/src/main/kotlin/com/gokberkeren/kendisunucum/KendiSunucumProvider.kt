@@ -6,10 +6,12 @@ import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.addDate
+import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieLoadResponse
@@ -39,6 +41,11 @@ class KendiSunucumProvider(
     override var lang: String = "tr"
     override val supportedTypes: Set<TvType> = setOf(TvType.Movie, TvType.TvSeries)
 
+    override val mainPage = mainPageOf(
+        "series" to ROW_SERIES,
+        "movies" to ROW_MOVIES
+    )
+
     @Volatile
     private var lastMainPageCallAtMs: Long = 0L
 
@@ -46,6 +53,9 @@ class KendiSunucumProvider(
         if (page > 1) return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
 
         if (!prefs.isConfigured()) {
+            if (request.data == "movies") {
+                return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
+            }
             val setupCard = newMovieSearchResponse(
                 name = "⚙️ Kurulum Gerekli (Ayarlardan Drive / Sunucu Ekleyin)",
                 url = SETUP_ITEM_URL,
@@ -59,12 +69,17 @@ class KendiSunucumProvider(
         }
 
         val now = System.currentTimeMillis()
-        // Always allow fresh fast scan (~2s via Drive API v3) on Home page when cache is stale (>2 min) or on pull-to-refresh
-        val isPullToRefresh = (now - lastMainPageCallAtMs) in 1_500L..45_000L
-        lastMainPageCallAtMs = now
+        // Only trigger pull-to-refresh on the primary row request so the 2nd row reuses the fresh in-memory cache in 0ms
+        val isPullToRefresh = request.data != "movies" && (now - lastMainPageCallAtMs) in 1_500L..45_000L
+        if (request.data != "movies") {
+            lastMainPageCallAtMs = now
+        }
 
         val catalog = scanner.getCatalog(forceRefresh = isPullToRefresh, allowStale = false)
         if (catalog.isEmpty()) {
+            if (request.data == "movies") {
+                return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
+            }
             val emptyCard = newMovieSearchResponse(
                 name = "⚠️ İçerik Bulunamadı (Ayarları veya Klasörü Kontrol Edin)",
                 url = SETUP_ITEM_URL,
@@ -77,15 +92,30 @@ class KendiSunucumProvider(
             )
         }
 
-        val movieCards = catalog.filterIsInstance<PersonalCatalogItem.Movie>().map { toSearchResponse(it) }
-        val seriesCards = catalog.filterIsInstance<PersonalCatalogItem.Series>().map { toSearchResponse(it) }
-
         val rows = ArrayList<HomePageList>()
-        if (seriesCards.isNotEmpty()) {
-            rows.add(HomePageList("📺 Dizilerim (${seriesCards.size})", seriesCards))
-        }
-        if (movieCards.isNotEmpty()) {
-            rows.add(HomePageList("🎬 Filmlerim (${movieCards.size})", movieCards))
+        when (request.data) {
+            "series" -> {
+                val seriesCards = catalog.filterIsInstance<PersonalCatalogItem.Series>().map { toSearchResponse(it) }
+                if (seriesCards.isNotEmpty()) {
+                    rows.add(HomePageList(ROW_SERIES, seriesCards))
+                }
+            }
+            "movies" -> {
+                val movieCards = catalog.filterIsInstance<PersonalCatalogItem.Movie>().map { toSearchResponse(it) }
+                if (movieCards.isNotEmpty()) {
+                    rows.add(HomePageList(ROW_MOVIES, movieCards))
+                }
+            }
+            else -> {
+                val seriesCards = catalog.filterIsInstance<PersonalCatalogItem.Series>().map { toSearchResponse(it) }
+                val movieCards = catalog.filterIsInstance<PersonalCatalogItem.Movie>().map { toSearchResponse(it) }
+                if (seriesCards.isNotEmpty()) {
+                    rows.add(HomePageList(ROW_SERIES, seriesCards))
+                }
+                if (movieCards.isNotEmpty()) {
+                    rows.add(HomePageList(ROW_MOVIES, movieCards))
+                }
+            }
         }
 
         return newHomePageResponse(rows, hasNext = false)
@@ -106,7 +136,7 @@ class KendiSunucumProvider(
                 name = "Depo.Ren — Kurulum Rehberi",
                 url = SETUP_ITEM_URL,
                 type = TvType.Movie,
-                dataUrl = ""
+                dataUrl = "{\"setup\":true}"
             ) {
                 this.plot = "CloudStream > Ayarlar > Eklentiler > Depo.Ren yanındaki dişli (⚙️) ikonuna tıklayarak:\n\n" +
                     "1) Hızlı Kısa Kod veya Google Drive: Özel kısa kodunuzu, paylaşılan Drive klasör linkinizi (+ isteğe bağlı API Key) veya Google Apps Script Web App adresinizi girin.\n" +
@@ -142,6 +172,9 @@ class KendiSunucumProvider(
                 if (item.plot.isNullOrBlank() && !info.overview.isNullOrBlank()) {
                     item.plot = info.overview; changed = true
                 }
+                if (item.rating == null && info.rating != null) {
+                    item.rating = info.rating; changed = true
+                }
                 if (changed) scanner.persistCurrentCache()
             }
         }
@@ -158,6 +191,7 @@ class KendiSunucumProvider(
                     this.posterUrl = item.posterUrl
                     this.backgroundPosterUrl = item.backdropUrl ?: item.posterUrl
                     this.year = item.yearHint
+                    this.score = item.rating?.let { Score.from10(it) }
                     this.plot = item.plot ?: "Kaynak dosya: ${item.media.relativePath}"
                 }
             }
@@ -203,6 +237,7 @@ class KendiSunucumProvider(
                     this.posterUrl = item.posterUrl
                     this.backgroundPosterUrl = item.backdropUrl ?: item.posterUrl
                     this.year = item.yearHint
+                    this.score = item.rating?.let { Score.from10(it) }
                     this.plot = item.plot ?: "${item.episodes.size} bölüm bulundu."
                 }
             }
@@ -310,6 +345,7 @@ class KendiSunucumProvider(
             ) {
                 this.posterUrl = item.posterUrl
                 this.year = item.yearHint
+                this.score = item.rating?.let { Score.from10(it) }
             }
 
             is PersonalCatalogItem.Series -> newTvSeriesSearchResponse(
@@ -320,6 +356,7 @@ class KendiSunucumProvider(
             ) {
                 this.posterUrl = item.posterUrl
                 this.year = item.yearHint
+                this.score = item.rating?.let { Score.from10(it) }
             }
         }
     }
@@ -370,5 +407,7 @@ class KendiSunucumProvider(
 
     companion object {
         private const val SETUP_ITEM_URL = "https://deporen.local/setup"
+        private const val ROW_SERIES = "📺 Dizilerim"
+        private const val ROW_MOVIES = "🎬 Filmlerim"
     }
 }

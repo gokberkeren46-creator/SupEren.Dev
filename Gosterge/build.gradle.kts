@@ -1,4 +1,4 @@
-version = 7
+version = 8
 
 cloudstream {
     description = "Gösterge - Sol altta hıza göre gerçek kalan süre, sağ altta bitiş saati. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."

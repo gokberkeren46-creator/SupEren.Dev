@@ -28,6 +28,7 @@ object MaratonPlannerDialog {
         prefs: MaratonPrefs,
         onPrefsChanged: () -> Unit
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val d = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
 

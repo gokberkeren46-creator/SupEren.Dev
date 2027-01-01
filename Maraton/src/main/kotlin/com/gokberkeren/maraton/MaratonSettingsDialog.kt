@@ -19,6 +19,7 @@ object MaratonSettingsDialog {
     private val FALLBACK_OPTIONS = listOf(20, 30, 45, 60)
 
     fun show(activity: Activity, prefs: MaratonPrefs, onChanged: () -> Unit) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val d = activity.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
 

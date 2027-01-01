@@ -1,4 +1,4 @@
-version = 4
+version = 5
 
 cloudstream {
     description = "Maraton - Dizi detay sayfasında kalan bölüm sayısını, toplam süreyi, izleme hızına göre gerçek süreyi, günlük hedefe göre bitiş tarihini ve 'şimdi başlasam saat kaçta biter?' hesabını gösterir. Eklentiler kendime özeldir, kullanmak isterseniz ücreti mukabilinde yardımcı olabilirim. Ulaşmak için telegramdan @adrenok kullanıcı adımla bana ulaşabilirsiniz."

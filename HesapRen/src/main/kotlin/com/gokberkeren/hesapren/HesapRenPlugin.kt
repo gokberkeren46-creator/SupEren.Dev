@@ -2,6 +2,7 @@ package com.gokberkeren.hesapren
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -39,12 +40,8 @@ class HesapRenPlugin : Plugin() {
         scope = pluginScope
 
         openSettings = { ctx ->
-            val act = (ctx as? Activity) ?: try {
-                CommonActivity.activity
-            } catch (_: Throwable) {
-                null
-            }
-            if (act != null) {
+            val act = resolveActivity(ctx)
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
                 HesapDialog.show(act, prefs, engine)
             }
         }
@@ -89,7 +86,20 @@ class HesapRenPlugin : Plugin() {
             }
         }
 
-        Log.i(TAG, "Hesap.Ren v10 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
+        Log.i(TAG, "Hesap.Ren v11 loaded (device=${prefs.deviceName}, autoBackup=${prefs.autoBackupOnStart})")
+    }
+
+    private fun resolveActivity(ctx: Context?): Activity? {
+        var cur = ctx
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur.takeIf { !it.isFinishing && !it.isDestroyed }
+            cur = cur.baseContext
+        }
+        return try {
+            CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun beforeUnload() {

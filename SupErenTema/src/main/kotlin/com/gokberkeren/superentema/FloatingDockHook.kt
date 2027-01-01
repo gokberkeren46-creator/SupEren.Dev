@@ -519,8 +519,50 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
     }
 
+    private fun findComposeHomeViewModel(homeFragment: Fragment): Any? {
+        return try {
+            val store = homeFragment.viewModelStore
+            var cls: Class<*>? = store.javaClass
+            while (cls != null) {
+                for (f in cls.declaredFields) {
+                    if (!Map::class.java.isAssignableFrom(f.type)) continue
+                    f.isAccessible = true
+                    val map = f.get(store) as? Map<*, *> ?: continue
+                    val vm = map.values.firstOrNull {
+                        it != null && it.javaClass.name == "com.lagradost.cloudstream4.viewmodels.HomeViewModel"
+                    }
+                    if (vm != null) return vm
+                }
+                cls = cls.superclass
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun invokeHomeSourceDialog(homeFragment: Fragment) {
         try {
+            // 1) New Compose HomeFragment2 (2027-01-01+): dispatch HomeAction.OpenApiDialog on HomeViewModel
+            val composeVm = findComposeHomeViewModel(homeFragment)
+            if (composeVm != null) {
+                val cl = composeVm.javaClass.classLoader
+                val actionCls = Class.forName(
+                    "com.lagradost.cloudstream4.viewmodels.HomeAction\$OpenApiDialog",
+                    false,
+                    cl
+                )
+                val actionInst = actionCls.getDeclaredField("INSTANCE").get(null)
+                val onAction = composeVm.javaClass.methods.firstOrNull {
+                    it.name == "onAction" && it.parameterCount == 1
+                }
+                if (actionInst != null && onAction != null) {
+                    onAction.invoke(composeVm, actionInst)
+                    return
+                }
+            }
+
+            // 2) Legacy XML HomeFragment (pre-2027-01-01 TV APK)
             val root = homeFragment.view
             val ctx = homeFragment.context ?: return
             val pkg = ctx.packageName
@@ -550,7 +592,10 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
 
     private fun openSingleProviderQuickSearch(): Boolean {
         val act = currentActivity() ?: return false
-        val apiName = readActiveHomeApiName(act)?.takeIf { it.isNotBlank() && it != "none" && it != "random" }
+        val apiName = readActiveHomeApiName(act)
+            ?.trim()
+            ?.removeSurrounding("\"")
+            ?.takeIf { it.isNotBlank() && !it.equals("none", true) && !it.equals("random", true) }
             ?: return false
         return try {
             QuickSearchFragment.pushSearch(act, "", arrayOf(apiName))
@@ -561,9 +606,38 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         }
     }
 
+    private fun readSelectedAccountIndex(): Int {
+        return try {
+            val helperCls = Class.forName("com.lagradost.cloudstream3.utils.DataStoreHelper")
+            val inst = helperCls.getDeclaredField("INSTANCE").get(null)
+            val getter = helperCls.methods.firstOrNull { it.name == "getSelectedKeyIndex" && it.parameterCount == 0 }
+            (getter?.invoke(inst) as? Int) ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
     private fun readActiveHomeApiName(activity: FragmentActivity): String? {
         val homeFrag = findVisibleOrAddedHomeFragment(activity.supportFragmentManager)
         if (homeFrag != null) {
+            // 1) New Compose HomeFragment2: HomeViewModel.state.value.activeApi
+            try {
+                val vm = findComposeHomeViewModel(homeFrag)
+                if (vm != null) {
+                    val stateFlow = vm.javaClass.methods.firstOrNull {
+                        it.name == "getState" && it.parameterCount == 0
+                    }?.invoke(vm)
+                    val stateVal = stateFlow?.javaClass?.methods?.firstOrNull {
+                        it.name == "getValue" && it.parameterCount == 0
+                    }?.invoke(stateFlow)
+                    val activeApi = stateVal?.javaClass?.methods?.firstOrNull {
+                        it.name == "getActiveApi" && it.parameterCount == 0
+                    }?.invoke(stateVal) as? String
+                    if (!activeApi.isNullOrBlank()) return activeApi
+                }
+            } catch (_: Throwable) {}
+
+            // 2) Legacy XML HomeFragment: currentApiName
             try {
                 val f = homeFrag.javaClass.declaredFields.firstOrNull { it.name == "currentApiName" }
                 if (f != null) {
@@ -573,11 +647,13 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 }
             } catch (_: Throwable) {}
         }
-        // Fallback to DataStore key used by CloudStream's HomeViewModel
+        // 3) Fallback to DataStore key used by CloudStream's HomeViewModel (strip JSON quotes from new AndroidAccountPreferenceStore!)
         return try {
             val sp = with(DataStore) { activity.getSharedPrefs() }
-            sp.all.entries.firstOrNull { it.key.endsWith("home_api_used") && it.value is String }
-                ?.value as? String
+            val acctKey = "${readSelectedAccountIndex()}/home_api_used"
+            val raw = (sp.all[acctKey] as? String)
+                ?: (sp.all.entries.firstOrNull { it.key.endsWith("home_api_used") && it.value is String }?.value as? String)
+            raw?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             null
         }
@@ -587,7 +663,8 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         val list = try { fm.fragments } catch (_: Throwable) { return null }
         for (f in list) {
             if (f == null || !f.isAdded) continue
-            if (f.javaClass.simpleName == "HomeFragment") return f
+            val simple = f.javaClass.simpleName
+            if (simple == "HomeFragment" || simple == "HomeFragment2") return f
             val childFm = try { f.childFragmentManager } catch (_: Throwable) { null }
             if (childFm != null) {
                 val nested = findVisibleOrAddedHomeFragment(childFm)
@@ -897,6 +974,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         for (simple in visibleNames) {
             if (simple == "NavHostFragment") continue
             val isRoot = simple == "HomeFragment" ||
+                simple == "HomeFragment2" ||
                 simple == "SearchFragment" ||
                 simple == "LibraryFragment" ||
                 simple == "DownloadFragment" ||

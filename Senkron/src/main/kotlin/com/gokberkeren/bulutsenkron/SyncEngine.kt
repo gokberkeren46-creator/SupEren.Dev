@@ -613,10 +613,11 @@ class SyncEngine(
 
     // ---- Honest Top-Left Badge ----
 
-    private fun isComposeView(view: View?): Boolean {
+    private fun isRestrictedContainer(view: View?): Boolean {
         var cls: Class<*>? = view?.javaClass
         while (cls != null) {
-            if (cls.name.contains("ComposeView")) return true
+            val n = cls.name
+            if (n.contains("ComposeView") || n.contains("FragmentContainerView")) return true
             cls = cls.superclass
         }
         return false
@@ -624,9 +625,7 @@ class SyncEngine(
 
     private fun resolveSafeOverlayHost(fragment: Fragment): ViewGroup? {
         val v = fragment.view ?: return null
-        if (!isComposeView(v) && v is ViewGroup) return v
-        val parent = v.parent as? ViewGroup
-        if (parent != null && !isComposeView(parent)) return parent
+        if (!isRestrictedContainer(v) && v is ViewGroup) return v
         return fragment.activity?.findViewById(android.R.id.content)
     }
 
@@ -643,7 +642,7 @@ class SyncEngine(
     private fun attachBadge(fragment: Fragment) {
         if (unloaded) return
         detachBadge()
-        val isComposeHome = isComposeView(fragment.view)
+        val isComposeHome = isRestrictedContainer(fragment.view)
         val container = resolveSafeOverlayHost(fragment) ?: return
         val ctx = container.context
         val d = ctx.resources.displayMetrics.density
@@ -808,6 +807,30 @@ class SyncEngine(
         if (registeredActivities.add(activity)) {
             activity.supportFragmentManager.registerFragmentLifecycleCallbacks(fragmentCallbacks, true)
         }
+        mainHandler.post {
+            if (unloaded || activity.isFinishing || activity.isDestroyed) return@post
+            val existingHome = findActiveHomeFragment(activity.supportFragmentManager)
+            if (existingHome != null && (activeHomeFragmentRef?.get() !== existingHome || badgeRoot?.isAttachedToWindow != true)) {
+                activeHomeFragmentRef = WeakReference(existingHome)
+                attachBadge(existingHome)
+            }
+        }
+    }
+
+    private fun findActiveHomeFragment(fm: FragmentManager): Fragment? {
+        val list = try { fm.fragments } catch (_: Throwable) { return null }
+        for (f in list.asReversed()) {
+            if (f == null || !f.isAdded) continue
+            if (f.javaClass.name.contains("HomeFragment") && f.isResumed && f.isVisible) {
+                return f
+            }
+            val childFm = try { f.childFragmentManager } catch (_: Throwable) { null }
+            if (childFm != null) {
+                val nested = findActiveHomeFragment(childFm)
+                if (nested != null) return nested
+            }
+        }
+        return null
     }
 
     private val fragmentCallbacks = object : FragmentManager.FragmentLifecycleCallbacks() {

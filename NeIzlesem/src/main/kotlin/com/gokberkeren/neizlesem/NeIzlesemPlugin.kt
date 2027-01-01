@@ -142,12 +142,34 @@ class NeIzlesemPlugin : Plugin() {
         if (registeredActivities.add(activity)) {
             activity.supportFragmentManager.registerFragmentLifecycleCallbacks(fragmentCallbacks, true)
         }
+        mainHandler.post {
+            if (unloaded || activity.isFinishing || activity.isDestroyed) return@post
+            val existingHome = findActiveHomeFragment(activity.supportFragmentManager)
+            if (existingHome != null) {
+                attachFallbackButton(existingHome)
+            }
+        }
     }
 
-    private fun isComposeView(view: View?): Boolean {
+    private fun findActiveHomeFragment(fm: FragmentManager): Fragment? {
+        val list = try { fm.fragments } catch (_: Throwable) { return null }
+        for (f in list.asReversed()) {
+            if (f == null || !f.isAdded) continue
+            if (isHomeFragment(f) && f.isResumed && f.isVisible) return f
+            val childFm = try { f.childFragmentManager } catch (_: Throwable) { null }
+            if (childFm != null) {
+                val nested = findActiveHomeFragment(childFm)
+                if (nested != null) return nested
+            }
+        }
+        return null
+    }
+
+    private fun isRestrictedContainer(view: View?): Boolean {
         var cls: Class<*>? = view?.javaClass
         while (cls != null) {
-            if (cls.name.contains("ComposeView")) return true
+            val n = cls.name
+            if (n.contains("ComposeView") || n.contains("FragmentContainerView")) return true
             cls = cls.superclass
         }
         return false
@@ -155,9 +177,7 @@ class NeIzlesemPlugin : Plugin() {
 
     private fun resolveSafeOverlayHost(fragment: Fragment): ViewGroup? {
         val v = fragment.view ?: return null
-        if (!isComposeView(v) && v is ViewGroup) return v
-        val parent = v.parent as? ViewGroup
-        if (parent != null && !isComposeView(parent)) return parent
+        if (!isRestrictedContainer(v) && v is ViewGroup) return v
         return fragment.activity?.findViewById(android.R.id.content)
     }
 
@@ -182,7 +202,7 @@ class NeIzlesemPlugin : Plugin() {
             detachFallbackButton()
             return
         }
-        val isComposeHome = isComposeView(fragment.view)
+        val isComposeHome = isRestrictedContainer(fragment.view)
         val container = resolveSafeOverlayHost(fragment) ?: return
         if (fallbackHost === container && fallbackOverlay?.isAttachedToWindow == true) {
             fallbackOverlay?.bringToFront()

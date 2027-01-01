@@ -290,7 +290,7 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
         if (searchItem != null) {
             extracted.add(searchItem)
         }
-        if (prefs.dockSmartActions) {
+        if (prefs.dockSmartActions && !hasComposeHomepage) {
             extracted.add(DockItem(SOURCE_PICKER_ID, "Kaynak", makeGlobeSourceDrawable()))
         }
         val centerAction = readBridgeAction(PROP_CENTER_ACTION, "Ne İzlesem")
@@ -516,6 +516,15 @@ class FloatingDockHook(private val prefs: TemaPrefs) {
                 val hf = currentActivity()?.let { findVisibleOrAddedHomeFragment(it.supportFragmentManager) }
                 if (hf != null) invokeHomeSourceDialog(hf)
             }, 240L)
+        }
+    }
+
+    private val hasComposeHomepage: Boolean by lazy {
+        try {
+            Class.forName("com.lagradost.cloudstream3.ui.home.HomeFragment2", false, javaClass.classLoader)
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
